@@ -466,3 +466,84 @@ function escapeHtml(s) {
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[c]));
 }
+
+// ── 발주서 업로드(버튼·드래그앤드롭) / 연결 해제 ─────────────────
+// 업로드 성공 시 서버가 준공정보(project_info)를 자동입력하므로
+// 화면은 새로고침해서 서버 상태를 그대로 그린다. 자동입력된 값은 자유롭게 수정 가능.
+
+async function uploadOrderFile(f) {
+  if (!f) return;
+  if (!/\.pdf$/i.test(f.name || '')) {
+    alert('발주서는 PDF 파일만 첨부할 수 있습니다.');
+    return;
+  }
+  const chips = document.querySelector('#order-drop .file-chips');
+  if (chips) chips.innerHTML = '<span class="file-chip file-chip-pending"><span class="file-chip-spinner"></span>'
+    + '<span class="file-chip-name">' + escapeHtml(f.name) + ' — 읽는 중…</span></span>';
+  const fd = new FormData();
+  fd.append('file', f);
+  try {
+    const res = await fetch('/order-upload', { method: 'POST', body: fd });
+    const data = await res.json();
+    if (data.ok) { window.location.reload(); return; }
+    alert('발주서 읽기 실패: ' + (data.error || '알 수 없는 오류'));
+  } catch (err) {
+    alert('발주서 업로드 오류: ' + err.message);
+  }
+  window.location.reload();   // 실패 시 원래 상태로 다시 그림
+}
+
+const orderFile = document.getElementById('order-file');
+if (orderFile) {
+  orderFile.addEventListener('change', () => {
+    const f = orderFile.files && orderFile.files[0];
+    orderFile.value = '';
+    uploadOrderFile(f);
+  });
+}
+
+const orderCard = document.getElementById('order-card');
+if (orderCard) {
+  let dragDepth = 0;   // 자식 요소 위를 지날 때 깜빡임 방지
+  orderCard.addEventListener('dragenter', (e) => {
+    e.preventDefault(); dragDepth++; orderCard.classList.add('is-dragover');
+  });
+  orderCard.addEventListener('dragover', (e) => { e.preventDefault(); });
+  orderCard.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) orderCard.classList.remove('is-dragover');
+  });
+  orderCard.addEventListener('drop', (e) => {
+    e.preventDefault(); dragDepth = 0; orderCard.classList.remove('is-dragover');
+    const files = e.dataTransfer ? e.dataTransfer.files : null;
+    if (!files || files.length === 0) return;
+    if (files.length > 1) alert('발주서는 1개만 첨부합니다. 첫 번째 파일을 사용합니다.');
+    uploadOrderFile(files[0]);
+  });
+}
+
+const orderRemove = document.getElementById('order-remove');
+if (orderRemove) {
+  orderRemove.addEventListener('click', async () => {
+    if (!confirm('발주서 첨부를 해제할까요? (입력된 값은 그대로 남습니다)')) return;
+    try {
+      const res = await fetch('/order-remove', { method: 'POST' });
+      const data = await res.json();
+      if (data.ok) window.location.reload();
+      else alert('해제 실패');
+    } catch (err) {
+      alert('해제 실패: ' + err.message);
+    }
+  });
+}
+
+// ── 빈 입력칸 강조 (입력 유도) ───────────────────────────────────
+// 값이 비어 있으면 연노랑 배경, 값을 넣으면 원래 흰색으로 돌아간다.
+function refreshEmptyState(el) {
+  el.classList.toggle('is-empty', (el.value || '').trim() === '');
+}
+document.querySelectorAll('.project-info-input').forEach((el) => {
+  refreshEmptyState(el);
+  el.addEventListener('input', () => refreshEmptyState(el));
+  el.addEventListener('change', () => refreshEmptyState(el));
+});

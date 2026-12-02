@@ -606,6 +606,7 @@ button { font-family: inherit; cursor: pointer; }
     appearance: none;
     -webkit-appearance: none;
     -moz-appearance: none;
+    background-color: #fff;   /* 브라우저 기본 회색 대신 다른 입력칸과 같은 흰색 */
     background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236b6f7a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'/%3e%3c/svg%3e");
     background-repeat: no-repeat;
     background-position: right 8px center;
@@ -2888,4 +2889,58 @@ button { font-family: inherit; cursor: pointer; }
 }
 .result-empty-btn:hover {
     background: #5849c4;
+}
+
+/* ── 발주서 첨부 (준공정보 위) — 서류 행과 같은 Upload 버튼 + 드롭 박스 ── */
+.order-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: #fff;
+    border: 1px solid #e5e5e8;
+    border-radius: 8px;
+    padding: 10px 16px;
+    margin-bottom: 10px;
+}
+.order-card-title {
+    flex: none;
+    min-width: 52px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #1a1a1a;
+}
+.order-card .upload-btn {
+    flex: none;
+}
+.order-drop {
+    flex: 1;
+    min-width: 0;
+}
+.order-drop-text {
+    font-size: 12px;
+    color: #9b9fa8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+/* 파일을 끌고 들어왔을 때 */
+.order-card.is-dragover .order-drop {
+    border-color: #5e6ad2;
+    background: #eef0fb;
+    box-shadow: 0 0 0 2px rgba(94,106,210,0.15);
+}
+.order-note {
+    margin: -4px 0 10px 4px;
+    font-size: 12px;
+    color: #8a5a00;
+}
+
+/* 빈 입력칸 — 입력 유도용 연노랑 (값을 넣으면 흰색으로 복귀) */
+.project-info-input.is-empty,
+.project-info-select.is-empty {
+    background-color: #fff8e1;
+    border-color: #f1d08a;
+}
+.project-info-input.is-empty:focus {
+    border-color: #5e6ad2;
 }
