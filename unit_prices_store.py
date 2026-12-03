@@ -232,12 +232,40 @@ def compute_final_cost(project_info: dict,
             except (ValueError, TypeError):
                 land_fee = 0
 
-        final_cost = base + land_fee
+        # 영구신청수수료 — 체크 시 단가표(연도별) 값 가산
+        permit_fee = 0
+        if project_info.get("permit_fee"):
+            permit_fee = int(get_year(year).get(PERMIT_FEE_KEY) or 0)
+
+        # 산안비 인정금액(간단식) = min(총 사용금액 입력값, 발주서 계상액)
+        #   · 입력칸 빈칸 = 전액 미사용 → 0
+        #   · 발주서 미첨부 등으로 계상액을 모르면 입력값 그대로 (메타에 표시)
+        safety_raw = (project_info.get("safety_fee") or "").strip()
+        safety_used = 0
+        if safety_raw:
+            try:
+                safety_used = int(round(float(safety_raw.replace(",", ""))))
+            except (ValueError, TypeError):
+                safety_used = 0
+        order = project_info.get("order") or {}
+        safety_cap = order.get("safety_fee") if isinstance(order, dict) else None
+        if isinstance(safety_cap, int) and safety_cap >= 0:
+            safety_ok = min(safety_used, safety_cap)
+            safety_label = "산안비 인정금액"
+        else:
+            safety_ok = safety_used
+            safety_label = "산안비 인정금액(계상액 미확인)"
+
+        final_cost = base + land_fee + permit_fee + safety_ok
         parts = [f"{ext_basis} 단가"] if ext_basis else [f"{ext_m}m 단가"]
         if plp:
             parts.append("PLP")
         if land_fee > 0:
-            parts.append("일시점용료 + 영구신청수수료")
+            parts.append("일시점용료")
+        if permit_fee > 0:
+            parts.append("영구신청수수료")
+        if safety_ok > 0:
+            parts.append(safety_label)
         return (final_cost, " + ".join(parts))
     except Exception:
         return (None, None)

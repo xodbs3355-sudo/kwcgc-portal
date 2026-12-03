@@ -542,6 +542,15 @@ if (orderRemove) {
 function refreshEmptyState(el) {
   el.classList.toggle('is-empty', (el.value || '').trim() === '');
 }
+// 기존관 PLP · 영구신청수수료 체크칸: 한 번이라도 클릭하면 '정해짐' → 노란색 해제
+['pi-plp', 'pi-permit-fee'].forEach((id) => {
+  const cb = document.getElementById(id);
+  if (!cb) return;
+  cb.addEventListener('change', () => {
+    const wrap = cb.closest('.project-info-checkbox-wrap');
+    if (wrap) wrap.classList.remove('is-empty');
+  });
+});
 document.querySelectorAll('.project-info-input').forEach((el) => {
   refreshEmptyState(el);
   el.addEventListener('input', () => refreshEmptyState(el));

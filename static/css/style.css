@@ -2947,3 +2947,8 @@ button { font-family: inherit; cursor: pointer; }
 .project-info-input.is-empty:focus {
     border-color: #5e6ad2;
 }
+/* 기존관 PLP · 영구신청수수료 — 한 번도 정해지지 않았으면 박스 안쪽만 연노랑 (체크박스 내부는 흰색 유지) */
+.project-info-checkbox-wrap.is-empty {
+    background-color: #fff8e1;
+    border-color: #f1d08a;
+}
