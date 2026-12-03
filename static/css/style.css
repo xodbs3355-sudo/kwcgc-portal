@@ -518,9 +518,12 @@ button { font-family: inherit; cursor: pointer; }
 .project-info-field-date {
     flex: 0 0 120px;
 }
-/* 산업안전보건관리비 — 120px */
+/* 산업안전보건관리비 — 136px (라벨 옆 ? 도움말까지 한 줄에 들어가도록 120 → 136) */
 .project-info-field-safety {
-    flex: 0 0 120px;
+    flex: 0 0 136px;
+}
+.project-info-field-safety label {
+    white-space: nowrap;
 }
 /* 일시점용료 — 120px */
 .project-info-field-fee {
