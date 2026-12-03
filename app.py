@@ -472,17 +472,37 @@ def review():
         files = uploaded.get(did, [])
         jobs.append((did, name, files))
 
-    # Gemini API 병렬 호출 — 서류별로 동시에 검토
+    # Gemini API 병렬 호출 — 서류별로 동시에 검토.
+    # 단, 산안비 서류(doc06)를 먼저 검토하고 그 결과가 나온 뒤에 준공계(doc01)를 검토한다.
+    # (산안비 인정금액이 준공금액 대조에 쓰이므로 — 인정금액 반영 로직은 후속 작업)
+    # 나머지 서류는 doc06 과 동시에 진행되므로, 늘어나는 시간은 doc01 검토 시간만큼이다.
     if jobs:
+        def _submit(executor, did, name, files):
+            return executor.submit(
+                reviewer.review_document, did, name, files, project_info, company,
+                final_cost if did == "doc01" else None,
+                final_cost_meta if did == "doc01" else None,
+            )
+
         with ThreadPoolExecutor(max_workers=len(jobs)) as executor:
-            futures = {
-                executor.submit(
-                    reviewer.review_document, did, name, files, project_info, company,
-                    final_cost if did == "doc01" else None,
-                    final_cost_meta if did == "doc01" else None,
-                ): name
-                for did, name, files in jobs
-            }
+            futures = {}
+            doc06_future = None
+            doc01_job = None
+            for did, name, files in jobs:
+                if did == "doc01":
+                    doc01_job = (did, name, files)
+                    continue
+                fut = _submit(executor, did, name, files)
+                futures[fut] = name
+                if did == "doc06":
+                    doc06_future = fut
+            if doc01_job is not None:
+                if doc06_future is not None:
+                    try:
+                        doc06_future.result()   # doc06 완료 대기 (오류는 아래 결과 수집에서 그대로 드러남)
+                    except Exception as e:
+                        app.logger.warning("doc06 검토 오류 — doc01 은 계속 진행: %s", e)
+                futures[_submit(executor, *doc01_job)] = doc01_job[1]
             for future, name in futures.items():
                 all_results[name] = future.result()
 

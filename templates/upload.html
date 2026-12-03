@@ -92,7 +92,7 @@
              data-field="date" value="{{ project_info.get('date', '') }}">
     </div>
     <div class="project-info-field project-info-field-safety">
-      <label for="pi-safety-fee">산업안전보건관리비</label>
+      <label for="pi-safety-fee">산업안전보건관리비<span class="help-tip" tabindex="0" aria-label="산업안전보건관리비 안내"><span class="help-tip-mark">?</span><span class="help-tip-bubble" role="tooltip"><span class="tip-star">*</span><span class="tip-lines">산안비 사용내역서의 합계금액(실제로 사용한 전체 금액)을 입력하세요.<br>(인정은 계상액까지)</span></span></span></label>
       <div class="input-with-suffix">
         <input type="text" id="pi-safety-fee" class="project-info-input"
                data-field="safety_fee" value="{{ project_info.get('safety_fee', '') }}" placeholder="">
@@ -105,7 +105,7 @@
           <line x1="12" y1="9" x2="12" y2="13"/>
           <line x1="12" y1="17" x2="12.01" y2="17"/>
         </svg>
-        한도 내 사용금액
+        총 사용금액
       </span>
     </div>
     <div class="project-info-field project-info-field-fee">
