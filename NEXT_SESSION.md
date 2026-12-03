@@ -38,3 +38,11 @@
 - 검토 결과 Q&A AI 챗봇 기능의 **실효성 검증**.
 - 디벨롭 가능 범위 / 실제 유용성 판단 → 못 미더우면 **아예 제거** 고려.
 - 관련 파일: `chat.py`, `templates/result.html`(챗 위젯), `templates/admin_prompts.html`.
+
+### 7. 영구신청수수료 체크박스 → 최종 공사비 계산 연결 (만들다 만 기능)
+- 커밋 `2f932fb`(2026-06-04)에서 UI(체크박스)만 만들고 합산 로직은 미적용
+  (커밋 메시지: "compute_final_cost 합산 로직은 별도 단계에서 적용 예정 (UI만 우선)").
+- `unit_prices_store.py`의 `compute_final_cost` 가 `permit_fee` 를 읽지 않음 → 체크해도 금액 미반영.
+- 금액은 단가표의 `영구도로점용허가신청수수료`(PERMIT_FEE_KEY) 값 사용 (910원 하드코딩 금지).
+- 산식 문구(`unit_prices_store.py` "일시점용료 + 영구신청수수료" 부분)도 체크 여부 기준으로 수정 필요.
+- 같은 상태: **ASP 쪽포장**(`ASP_POCKET_KEY`) 단가도 정의만 있고 계산 미반영.

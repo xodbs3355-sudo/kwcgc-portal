@@ -6,6 +6,38 @@
 <div class="page">
   {% include "_header.html" %}
 
+  {% set order = project_info.get('order') %}
+  {% set order_road = order.get('road') if order else none %}
+
+  <div class="order-card" id="order-card">
+    <span class="order-card-title">발주서</span>
+    <label class="upload-btn" for="order-file">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="17 8 12 3 7 8"/>
+        <line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
+      Upload
+    </label>
+    <input type="file" id="order-file" accept=".pdf" hidden>
+    <div class="hint-box order-drop" id="order-drop">
+      <div class="file-chips">
+        {% if order %}
+          <span class="file-chip">
+            <span class="file-chip-name" title="{{ order.get('file_name', '') }}">{{ order.get('file_name', '') }}</span>
+            <button type="button" class="file-chip-del" id="order-remove" title="발주서 연결 해제">×</button>
+          </span>
+        {% else %}
+          <span class="order-drop-text" id="order-status">발주서 PDF를 여기에 끌어다 놓거나 Upload로 첨부하세요. 공사명·발주 연장 등이 자동 입력됩니다.</span>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  {% if order and not order.get('new_format') %}
+  <div class="order-note">이전 양식 발주서입니다. 기존관 PLP · 도로재질 · 영구신청수수료는 직접 입력하세요.</div>
+  {% endif %}
+
   <div class="project-info-card">
     <div class="project-info-field project-info-field-name">
       <label for="pi-name">공사명</label>
@@ -25,10 +57,9 @@
       <select id="pi-road" class="project-info-input project-info-select"
               data-field="road_material">
         <option value=""></option>
-        <option value="ASP(절삭포장)" {% if project_info.get('road_material') in ('ASP(절삭포장)', 'ASP') %}selected{% endif %}>ASP(절삭포장)</option>
-        <option value="CON`C" {% if project_info.get('road_material') == 'CON`C' %}selected{% endif %}>CON`C</option>
-        <option value="보도블럭" {% if project_info.get('road_material') == '보도블럭' %}selected{% endif %}>보도블럭</option>
-        <option value="ASP 쪽포장" {% if project_info.get('road_material') == 'ASP 쪽포장' %}selected{% endif %}>ASP(쪽포장)</option>
+        {# 발주 프로그램과 같은 기준: ASP / ASP 外. 이전에 저장된 값(ASP(절삭포장)·CON`C·보도블럭·ASP 쪽포장)은 해당 쪽으로 표시 #}
+        <option value="ASP" {% if project_info.get('road_material') in ('ASP', 'ASP(절삭포장)', 'ASP 쪽포장') %}selected{% endif %}>ASP</option>
+        <option value="ASP 外" {% if project_info.get('road_material') in ('ASP 外', 'CON`C', '보도블럭') %}selected{% endif %}>ASP 外</option>
       </select>
     </div>
     <div class="project-info-field project-info-field-order-extension">

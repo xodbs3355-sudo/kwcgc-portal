@@ -18,8 +18,8 @@
 
 도로재질 매핑 (사용자 입력 콤보박스 → 단가표 키):
   ASP        → ASP
-  CON`C      → CONC_BLOCK
-  보도블럭   → CONC_BLOCK
+  ASP 外     → CONC_BLOCK   (CON`C·보도블럭·사리도 등 ASP 가 아닌 모든 도로)
+  (이전 저장값 ASP(절삭포장)·ASP 쪽포장 → ASP, CON`C·보도블럭 → CONC_BLOCK 도 계속 인식)
 """
 import datetime
 import json
@@ -72,6 +72,7 @@ ROAD_MATERIAL_MAP = {
     "ASP": "ASP",
     "ASP(절삭포장)": "ASP",
     "ASP 쪽포장": "ASP",
+    "ASP 外": "CONC_BLOCK",
     "CON`C": "CONC_BLOCK",
     "보도블럭": "CONC_BLOCK",
 }
@@ -168,7 +169,7 @@ def reset_year(year: str) -> bool:
 def lookup_price(year: str, road_material: str, extension_m: int, plp: bool) -> int | None:
     """검토 단계 최종 공사비 산출용 — 단가 + (PLP 옵션) 조회.
 
-    road_material: 사용자 콤보박스 값 ("ASP" / "CON`C" / "보도블럭")
+    road_material: 사용자 콤보박스 값 ("ASP" / "ASP 外", 이전 저장값도 인식)
     extension_m: 1~10 정수
     plp: True 시 PLP 옵션 가산 (연도별 단일 값)
     """

@@ -25,6 +25,7 @@ import unit_prices_store
 import usage_store
 import chat
 import share_store
+import order_parser
 from documents import DOCUMENTS
 
 
@@ -354,6 +355,67 @@ def save_project_info():
         info[field] = (request.form.get("value", "") == "true")
     else:
         return jsonify({"ok": False, "error": "invalid field"}), 400
+    session["project_info"] = info
+    return jsonify({"ok": True})
+
+
+# ── 발주서 업로드 (발주정보 자동입력) ─────────────────────────────
+# 발주정보는 project_info["order"] 에 넣어 둔다 → 공사 저장/불러오기(IndexedDB)에
+# 그대로 함께 저장된다. 검토 로직·AI 프롬프트는 project_info 의 정해진 키만
+# 골라 쓰므로 "order" 키는 기존 검토에 영향이 없다.
+
+
+def _apply_order_to_project_info(info: dict, order: dict) -> None:
+    """발주정보 → 준공정보 칸 자동입력 (발주서에 값이 있는 항목만). 입력 후 사용자가 수정 가능."""
+    if order.get("project_name"):
+        info["name"] = order["project_name"]
+    n = order.get("length_m")
+    if isinstance(n, int) and 1 <= n <= 10:
+        info["order_extension"] = str(n)
+    if order.get("old_pipe") in ("PLP", "PE"):
+        info["plp"] = (order["old_pipe"] == "PLP")
+    if order.get("road") in ("ASP", "ASP 外"):
+        info["road_material"] = order["road"]
+    if order.get("permit_fee") in ("포함", "미포함"):
+        info["permit_fee"] = (order["permit_fee"] == "포함")
+    fee = order.get("occupancy_fee")
+    if isinstance(fee, int):
+        # 일시점용료 = 발주 프로그램이 계산한 점용료 그대로 (면제·사유지 0원)
+        info["land_fee"] = "{:,}".format(fee)
+
+
+@app.route("/order-upload", methods=["POST"])
+def order_upload():
+    if "company" not in session:
+        return jsonify({"ok": False, "error": "로그인이 필요합니다."}), 401
+    f = request.files.get("file")
+    if not f or not f.filename or not f.filename.lower().endswith(".pdf"):
+        return jsonify({"ok": False, "error": "발주서 PDF 파일을 선택하세요."}), 400
+    try:
+        order = order_parser.parse_pdf(f.read())
+    except order_parser.OrderParseError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    order["file_name"] = f.filename
+
+    info = dict(session.get("project_info", {}))
+    info["order"] = order
+    _apply_order_to_project_info(info, order)
+    session["project_info"] = info
+    # PLP 여부가 정해지면 화재위험작업허가서 해당없음도 맞춰 둔다 (PLP 체크박스와 같은 동작)
+    if "plp" in info and order.get("old_pipe"):
+        skips = dict(session.get("skips", {}))
+        skips["doc09"] = not info["plp"]
+        session["skips"] = skips
+    return jsonify({"ok": True})
+
+
+@app.route("/order-remove", methods=["POST"])
+def order_remove():
+    """발주서 첨부 해제 — 자동입력된 값은 그대로 둔다."""
+    if "company" not in session:
+        return jsonify({"ok": False}), 401
+    info = dict(session.get("project_info", {}))
+    info.pop("order", None)
     session["project_info"] = info
     return jsonify({"ok": True})
 
