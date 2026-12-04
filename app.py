@@ -527,6 +527,12 @@ def review():
             for future, name in futures.items():
                 all_results[name] = future.result()
 
+    # 서류 간 대조 (예: 기밀시험 시험일자 ↔ 준공계 착공일자) — 모든 서류 검토 후 1회
+    try:
+        reviewer.apply_cross_checks(all_results)
+    except Exception as e:
+        app.logger.warning("서류 간 대조 실패(검토 결과는 그대로 사용): %s", e)
+
     session["review_results"] = all_results
 
     # 채팅 컨텍스트 구축 (검토 결과 + PDF 텍스트 추출본) — In-memory 보관

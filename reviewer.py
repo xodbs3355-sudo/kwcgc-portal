@@ -356,8 +356,11 @@ def _review_doc01_combined(files: list,
             "AI 데이터 추출 오류", "WARN", "-", str(e)[:300]
         )]
 
-    # Step 2: Python 룰 적용
-    return _doc01_apply_rules(data, project_info, final_cost, final_cost_meta)
+    # Step 2: Python 룰 적용 (+ 서류 간 대조용 추출값 첨부 — apply_cross_checks 가 꺼내 씀)
+    results = _doc01_apply_rules(data, project_info, final_cost, final_cost_meta)
+    if results:
+        results[0][_EXTRACT_KEY] = {"착공일자": data.get("착공일자")}
+    return results
 
 
 # ── 단일 파일 검토 ────────────────────────────────────────────────
@@ -475,6 +478,178 @@ def _review_doc06_combined(files: list, project_info: dict | None,
     return _doc06_apply_rules(data, project_info)
 
 
+_AIRTIGHT_MIN_KPA = 8.4        # 기준 시험압력 하한 (표 표기값이 이 이상이어야 함)
+_AIRTIGHT_RISE_WARN = 0.05     # 시작 대비 이만큼 이상 오르면 경고 (kPa)
+_AIRTIGHT_MIN_SEC = 4 * 60     # 기록지 시작~종료 최소 시험 시간 (4분)
+
+
+_EXTRACT_KEY = "_추출"   # 결과 카드에 잠시 붙여 두는 서류 간 대조용 값 (화면·저장 전 제거)
+
+
+def apply_cross_checks(all_results: dict) -> None:
+    """모든 서류 검토가 끝난 뒤 서류끼리 값을 대조해 카드 추가 (all_results 를 직접 수정).
+
+    · 기밀시험 시험일자 ↔ 준공계 착공일자: 보통 같은 날(당일 굴착·매설·기밀시험)
+      → 다르면 WARN (반드시 같아야 하는 것은 아니므로 NG 아님)
+    대조용 값(_추출)은 확인 후 모든 카드에서 제거한다.
+    """
+    extracted: dict[str, dict] = {}
+    for name, cards in (all_results or {}).items():
+        for c in cards or []:
+            if isinstance(c, dict) and _EXTRACT_KEY in c:
+                extracted.setdefault(name, {}).update(c.pop(_EXTRACT_KEY) or {})
+
+    airtight = all_results.get("기밀시험 데이터")
+    if airtight and "기밀시험 데이터" in extracted:
+        tdate = _date_2or4(extracted["기밀시험 데이터"].get("시험일자"))
+        start = _date_2or4((extracted.get("준공계") or {}).get("착공일자"))
+        if not tdate:
+            card = make_result("착공일 대조", "SKIP", "-", "기밀시험 시험일자를 읽지 못해 착공일 대조 생략")
+        elif not start:
+            card = make_result("착공일 대조", "SKIP", _fmt_date(tdate),
+                               "준공계에서 착공일자를 읽지 못함(미첨부·해당없음 포함) — 대조 생략")
+        elif tdate == start:
+            card = make_result("착공일 대조", "OK", _fmt_date(tdate),
+                               f"시험일자가 준공계 착공일자 {_fmt_date(start)}와 같음")
+        else:
+            card = make_result("착공일 대조", "WARN", _fmt_date(tdate),
+                               f"시험일자 {_fmt_date(tdate)} ≠ 준공계 착공일자 {_fmt_date(start)} "
+                               "— 보통 착공 당일 기밀시험을 하므로 확인 필요" + _AI_READ_NOTE_DOC)
+        airtight.append(card)
+
+
+def _review_doc03_combined(files: list, project_info: dict | None,
+                            company: str | None = None) -> list[dict]:
+    """기밀시험 데이터 — 하이브리드 (AI 추출 + Python 룰 _doc03_apply_rules)."""
+    if config.USE_MOCK:
+        return MOCK_RESULT
+    if not files:
+        return [make_result("서류 첨부 여부", "NG", "미첨부", "파일이 업로드되지 않음")]
+    prompt = _build_prompt("doc03", "기밀시험 데이터", project_info)
+    file_parts = [{"mime_type": _get_mime(fn), "data": fb} for fn, fb in files]
+    try:
+        raw = _call_gemini_multifile(prompt, file_parts, company=company, doc_id="doc03")
+        data = _parse_json_object(raw)
+    except Exception as e:
+        return [make_result("AI 데이터 추출 오류", "WARN", "-", str(e)[:300])]
+    results = [make_result("서류 첨부 여부", "OK", f"{len(files)}개 파일 첨부", "첨부 확인")]
+    results[0][_EXTRACT_KEY] = {"시험일자": data.get("시험일자")}
+    return results + _doc03_apply_rules(data, project_info)
+
+
+def _to_cent(v) -> int | None:
+    """kPa 값을 0.01 단위 정수로 (9.71 → 971). 부동소수 오차 없이 비교하기 위함."""
+    try:
+        return int(round(float(str(v).replace(",", "")) * 100))
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_dt(s) -> datetime.datetime | None:
+    nums = re.findall(r"\d+", str(s or ""))
+    if len(nums) >= 6:
+        if len(nums[0]) == 2:
+            nums[0] = "20" + nums[0]
+        try:
+            return datetime.datetime(*[int(n) for n in nums[:6]])
+        except ValueError:
+            return None
+    return None
+
+
+def _doc03_apply_rules(data: dict, project_info: dict | None) -> list[dict]:
+    """기밀시험 판정 — 공사명 / 기준 시험압력 / 시험일자 / 압력 유지 / 시험 시간."""
+    pi = project_info or {}
+    out: list[dict] = []
+
+    # 1. 공사명 (띄어쓰기 차이만 허용)
+    nm = (data.get("공사명") or "").strip()
+    if not nm:
+        out.append(make_result("공사명 확인", "SKIP", "-", "표에서 공사명을 찾지 못함 — 직접 확인 필요"))
+    else:
+        st, note = _project_name_match(pi.get("name") or "", nm)
+        out.append(make_result("공사명 확인", st, nm, note))
+
+    # 2. 기준 시험압력 (표 표기 ≥ 8.4 kPa)
+    std = _to_cent(data.get("기준_시험압력_kPa")) if data.get("기준_시험압력_kPa") is not None else None
+    if std is None:
+        out.append(make_result("기준 시험압력", "NG", "-",
+                               f"표에 시험압력 표기가 없음 — '{_AIRTIGHT_MIN_KPA} kPa 이상' 표기 필요"))
+    elif std >= _to_cent(_AIRTIGHT_MIN_KPA):
+        out.append(make_result("기준 시험압력", "OK", f"{std / 100:g} kPa 이상",
+                               f"기준 {_AIRTIGHT_MIN_KPA} kPa 이상 충족"))
+    else:
+        out.append(make_result("기준 시험압력", "NG", f"{std / 100:g} kPa",
+                               f"표기된 시험압력 {std / 100:g} kPa 이 기준 {_AIRTIGHT_MIN_KPA} kPa 보다 낮음"
+                               + _AI_READ_NOTE))
+
+    recs = []
+    for r in (data.get("기록") or []):
+        if isinstance(r, dict):
+            recs.append((_parse_dt(r.get("일시")), _to_cent(r.get("압력_kPa")), r))
+
+    # 3. 시험일자 — 표 시험일자 = 기록지 날짜, 준공일 이전
+    tdate = _date_2or4(data.get("시험일자"))
+    done = _date_2or4(pi.get("date"))
+    rec_days = sorted({dt.date() for dt, _, _ in recs if dt})
+    probs = []
+    if not tdate:
+        probs.append("표에서 시험일자를 찾지 못함")
+    else:
+        other = [d for d in rec_days if d != tdate]
+        if other:
+            probs.append("기록지 날짜 " + ", ".join(_fmt_date(d) for d in other)
+                         + f" ≠ 표 시험일자 {_fmt_date(tdate)}")
+        if done and tdate > done:
+            probs.append(f"시험일자 {_fmt_date(tdate)}이 준공일 {_fmt_date(done)}보다 늦음")
+    if probs:
+        out.append(make_result("시험일자 확인", "NG", _fmt_date(tdate) if tdate else "-",
+                               " / ".join(probs) + _AI_READ_NOTE))
+    else:
+        out.append(make_result("시험일자 확인", "OK", _fmt_date(tdate),
+                               "기록지 날짜와 일치, 준공일 이전"
+                               + ("" if done else " (입력 준공일자 없음 — 준공일 비교 생략)")))
+
+    # 4. 압력 유지 — 종료 < 시작 이면 NG(0.01 이라도), 시작 대비 +0.05 이상이면 경고
+    vals = [(dt, p) for dt, p, _ in recs if p is not None]
+    if len(vals) < 2:
+        out.append(make_result("압력 유지 확인", "NG", f"기록 {len(vals)}건",
+                               "기록지에서 압력을 2건 이상 읽지 못함 — 기록지 첨부 확인" + _AI_READ_NOTE))
+    else:
+        p0, p1 = vals[0][1], vals[-1][1]
+        ext = f"시작 {p0 / 100:.2f} → 종료 {p1 / 100:.2f} kPa"
+        diff = p1 - p0
+        if diff < 0:
+            out.append(make_result("압력 유지 확인", "NG", ext,
+                                   f"종료 압력이 시작보다 {-diff / 100:.2f} kPa 떨어짐 — 누설 의심" + _AI_READ_NOTE))
+        elif diff >= _to_cent(_AIRTIGHT_RISE_WARN):
+            out.append(make_result("압력 유지 확인", "WARN", ext,
+                                   f"종료 압력이 시작보다 {diff / 100:.2f} kPa 올라감(기준 {_AIRTIGHT_RISE_WARN} 이상) "
+                                   "— 비정상 상승, 시험 상태 확인 필요" + _AI_READ_NOTE))
+        else:
+            out.append(make_result("압력 유지 확인", "OK", ext,
+                                   "압력 유지" + (f" (+{diff / 100:.2f} kPa)" if diff else " (변화 없음)")))
+
+    # 5. 시험 시간 — 기록지 첫 시각 ~ 마지막 시각 ≥ 4분
+    times = [dt for dt, _, _ in recs if dt]
+    if len(times) < 2:
+        out.append(make_result("시험 시간 확인", "NG", "-",
+                               "기록지에서 측정 시각을 2건 이상 읽지 못함" + _AI_READ_NOTE))
+    else:
+        t0, t1 = times[0], times[-1]
+        sec = int((t1 - t0).total_seconds())
+        ext = f"{t0.strftime('%H:%M:%S')} ~ {t1.strftime('%H:%M:%S')} ({sec // 60}분 {sec % 60}초)"
+        if sec < _AIRTIGHT_MIN_SEC:
+            out.append(make_result("시험 시간 확인", "NG", ext,
+                                   f"시험 시간 {sec // 60}분 {sec % 60}초 — 4분 미만" + _AI_READ_NOTE))
+        elif sec > 60 * 60:
+            out.append(make_result("시험 시간 확인", "WARN", ext,
+                                   "시작~종료 간격이 1시간을 넘음 — 날짜·시각 확인 필요" + _AI_READ_NOTE))
+        else:
+            out.append(make_result("시험 시간 확인", "OK", ext, "4분 이상 시험 확인"))
+    return out
+
+
 def _review_doc04_combined(files: list, project_info: dict | None,
                             company: str | None = None) -> list[dict]:
     """융착 데이터 — 하이브리드 (AI 추출 + Python 룰 _doc04_apply_rules)."""
@@ -506,8 +681,11 @@ def _date_2or4(s) -> datetime.date | None:
     return None
 
 
-_AI_READ_NOTE = (" ※ AI 판독값입니다. 스캔 해상도가 낮으면 숫자·글자를 잘못 읽을 수 있으니, "
-                 "서류와 다르면 '시공관리자 확인(OK 처리)'으로 처리하세요.")
+_AI_READ_NOTE = (" ※ AI가 읽은 값입니다. 기록지 인쇄가 흐리거나 스캔 상태가 좋지 않으면 "
+                 "숫자·글자를 잘못 읽을 수 있습니다. 서류와 다르면 '시공관리자 확인(OK 처리)'으로 처리하세요.")
+# 기록지가 없는 일반 서류용 (준공계·산안비·AI 직접 판정 서류, 서류 간 대조)
+_AI_READ_NOTE_DOC = (" ※ AI가 읽은 값입니다. 서류 인쇄가 흐리거나 스캔 상태가 좋지 않으면 "
+                     "숫자·글자를 잘못 읽을 수 있습니다. 서류와 다르면 '시공관리자 확인(OK 처리)'으로 처리하세요.")
 
 
 def _doc04_apply_rules(data: dict, project_info: dict | None) -> list[dict]:
@@ -1065,7 +1243,42 @@ def _call_gemini_multifile(prompt: str, file_parts: list[dict],
 
 
 # ── 서류 전체 검토 (여러 파일) ────────────────────────────────────
+# AI 판독 안내를 붙이지 않는 카드 — 서류를 '읽은 값'과 무관한 결과
+_NO_READ_NOTE_ITEMS = ("서류 첨부 여부", "AI 데이터 추출 오류", "AI 검토 오류", "해당없음 처리")
+# 기록지 문구(_AI_READ_NOTE)를 이미 자체적으로 붙이는 서류
+_OWN_READ_NOTE_DOCS = ("doc03", "doc04")
+
+
+def _add_read_note(cards: list, note: str) -> list:
+    """NG·WARN 카드 비고 끝에 AI 판독 안내를 붙인다 (중복·무관 카드 제외)."""
+    for c in cards or []:
+        if not isinstance(c, dict) or c.get("결과") not in ("NG", "WARN"):
+            continue
+        item = str(c.get("항목") or "")
+        if any(x in item for x in _NO_READ_NOTE_ITEMS):
+            continue
+        memo = str(c.get("비고") or "")
+        if "AI가 읽은 값입니다" in memo:
+            continue
+        c["비고"] = (memo + note) if memo else note.strip()
+    return cards
+
+
 def review_document(doc_id: str, doc_name: str, files: list,
+                    project_info: dict | None = None,
+                    company: str | None = None,
+                    final_cost: int | None = None,
+                    final_cost_meta: str | None = None) -> list[dict]:
+    """서류 검토 진입점 — 실제 검토(_review_document_inner) 후,
+    스캔 서류를 AI가 읽어 낸 NG·WARN 에 '잘못 읽었을 수 있음' 안내를 붙인다."""
+    cards = _review_document_inner(doc_id, doc_name, files, project_info, company,
+                                   final_cost, final_cost_meta)
+    if doc_id in _OWN_READ_NOTE_DOCS or _is_attachment_only(doc_id):
+        return cards
+    return _add_read_note(cards, _AI_READ_NOTE_DOC)
+
+
+def _review_document_inner(doc_id: str, doc_name: str, files: list,
                     project_info: dict | None = None,
                     company: str | None = None,
                     final_cost: int | None = None,
@@ -1090,6 +1303,10 @@ def review_document(doc_id: str, doc_name: str, files: list,
         return _review_doc01_combined(
             files, project_info, final_cost, final_cost_meta, company=company
         )
+
+    # doc03 — 기밀시험 하이브리드 (AI 추출 + Python 룰)
+    if doc_id == "doc03":
+        return _review_doc03_combined(files, project_info, company=company)
 
     # doc04 — 융착 데이터 하이브리드 (AI 추출 + Python 룰)
     if doc_id == "doc04":
