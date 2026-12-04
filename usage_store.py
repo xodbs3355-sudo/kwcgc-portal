@@ -5,15 +5,21 @@ Gemini API 사용량 / 비용 기록 + 집계.
 - /data/usage.jsonl (Railway Volume) — 한 줄 = 한 호출
 - 로컬: ./data/usage.jsonl
 
-요금 단가 (Flash Lite, 2026년 5월 기준):
-- Input:  $0.075 / 1M tokens
-- Output: $0.30  / 1M tokens
-환율은 1 USD = 1,350 KRW 고정 (대략값 — 정밀 회계 아님)
+요금 단가 (Gemini 3.5 Flash-Lite, 2026년 12월 기준):
+- Input:  $0.30 / 1M tokens
+- Output: $2.50 / 1M tokens
+환율은 하루 1회 자동 조회(ECB 기준환율, 아래 get_usd_krw). 실패 시 마지막 값 → 1,500원 (대략값 — 정밀 회계 아님)
+비용은 기록 시점 단가로 저장되므로, 단가 변경 전 기록은 이전 단가($0.075/$0.30) 기준 금액 그대로 남는다.
 """
 import datetime
 import json
+import logging
 import os
+import threading
+import urllib.request
 from collections import defaultdict
+
+log = logging.getLogger(__name__)
 
 
 def _resolve_file() -> str:
@@ -29,16 +35,75 @@ def _resolve_file() -> str:
 
 USAGE_FILE = _resolve_file()
 
-# Flash Lite 단가 (USD per 1M tokens)
-PRICE_INPUT_PER_M = 0.075
-PRICE_OUTPUT_PER_M = 0.30
-USD_TO_KRW = 1500   # 약 1,500원 기준 (사용자 정책)
+# Gemini 3.5 Flash-Lite 단가 (USD per 1M tokens)
+PRICE_INPUT_PER_M = 0.30
+PRICE_OUTPUT_PER_M = 2.50
+USD_TO_KRW = 1500   # 환율 조회가 한 번도 성공하지 못했을 때만 쓰는 기본값
+
+# ── 환율 (하루 1회 자동 갱신) ─────────────────────────────────
+# 출처: Frankfurter API (유럽중앙은행 ECB 기준환율, 영업일 16:00 CET 경 갱신, 키 불필요)
+# 마지막으로 받은 환율을 파일에 저장해 두고, 날짜가 바뀌면 다시 조회한다.
+# 조회 실패 시 마지막 저장값 → 그것도 없으면 USD_TO_KRW(1,500) 사용.
+FX_URL = "https://api.frankfurter.dev/v1/latest?base=USD&symbols=KRW"
+FX_TIMEOUT_SEC = 3
+FX_FILE = os.path.join(os.path.dirname(USAGE_FILE), "fx_rate.json")
+_fx_lock = threading.Lock()
+_fx_cache: dict = {}        # {"rate": float, "checked": "YYYY-MM-DD", "rate_date": "..."}
+
+
+def _load_fx_file() -> dict:
+    try:
+        with open(FX_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d.get("rate"), (int, float)) and d["rate"] > 0:
+            return d
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log.warning("환율 파일 읽기 실패(%s) — 무시하고 새로 조회: %s", FX_FILE, e)
+    return {}
+
+
+def _fetch_fx() -> tuple[float, str]:
+    req = urllib.request.Request(FX_URL, headers={"User-Agent": "kwcgc-portal"})
+    with urllib.request.urlopen(req, timeout=FX_TIMEOUT_SEC) as r:
+        d = json.loads(r.read().decode("utf-8"))
+    rate = float(d["rates"]["KRW"])
+    if not (500 < rate < 5000):
+        raise ValueError(f"비정상 환율 값: {rate}")
+    return rate, str(d.get("date", ""))
+
+
+def get_usd_krw() -> float:
+    """오늘 날짜 기준 1회만 조회 (같은 날은 저장값 재사용)."""
+    today = datetime.date.today().isoformat()
+    with _fx_lock:
+        global _fx_cache
+        if not _fx_cache:
+            _fx_cache = _load_fx_file()
+        if _fx_cache.get("checked") == today:
+            return _fx_cache["rate"]
+        try:
+            rate, rate_date = _fetch_fx()
+            _fx_cache = {"rate": rate, "rate_date": rate_date, "checked": today}
+            try:
+                with open(FX_FILE, "w", encoding="utf-8") as f:
+                    json.dump(_fx_cache, f, ensure_ascii=False)
+            except Exception as e:
+                log.warning("환율 파일 저장 실패(%s): %s", FX_FILE, e)
+            log.info("환율 갱신: 1 USD = %.2f KRW (기준일 %s)", rate, rate_date)
+        except Exception as e:
+            # 실패해도 오늘은 다시 조회하지 않음 (매 호출마다 3초씩 기다리지 않도록)
+            fallback = _fx_cache.get("rate") or USD_TO_KRW
+            log.warning("환율 조회 실패 — %.2f원 사용: %s", fallback, e)
+            _fx_cache = {**_fx_cache, "rate": fallback, "checked": today}
+        return _fx_cache["rate"]
 
 
 def _calc_cost_krw(prompt_tokens: int, completion_tokens: int) -> float:
     cost_usd = (prompt_tokens * PRICE_INPUT_PER_M
                 + completion_tokens * PRICE_OUTPUT_PER_M) / 1_000_000
-    return round(cost_usd * USD_TO_KRW, 4)
+    return round(cost_usd * get_usd_krw(), 4)
 
 
 def record(company: str, doc_id: str,
