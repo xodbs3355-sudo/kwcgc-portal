@@ -967,6 +967,12 @@ def admin_prompts_reset():
 
 
 # ── 연간단가표 관리자 라우트 ────────────────────────────────────
+@app.errorhandler(unit_prices_store.UnitPricesReadError)
+def _unit_prices_read_error(e):
+    """단가표 파일을 읽지 못한 상태의 저장·추가·삭제·초기화 요청 — 덮어쓰지 않고 안내."""
+    return jsonify({"ok": False, "error": "단가표 파일을 읽지 못해 저장하지 않았습니다(기존 단가 보호). 관리자에게 문의하세요.\n" + str(e)}), 500
+
+
 @app.route("/admin/unit-prices", methods=["GET"])
 def admin_unit_prices():
     if "company" not in session:
