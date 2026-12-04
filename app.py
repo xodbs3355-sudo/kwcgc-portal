@@ -529,7 +529,7 @@ def review():
 
     # 서류 간 대조 (예: 기밀시험 시험일자 ↔ 준공계 착공일자) — 모든 서류 검토 후 1회
     try:
-        reviewer.apply_cross_checks(all_results)
+        reviewer.apply_cross_checks(all_results, project_info)
     except Exception as e:
         app.logger.warning("서류 간 대조 실패(검토 결과는 그대로 사용): %s", e)
 

@@ -56,7 +56,17 @@ RIGHT_COLUMN_ITEMS = [
     {"key": PLP_KEY,        "label": "PLP 옵션",                     "note": "연장/도로재질 규격 무관"},
     {"key": ASP_POCKET_KEY, "label": "ASP 쪽포장(인입분기포장)",      "note": "연장/도로재질 규격 무관"},
     {"key": PERMIT_FEE_KEY, "label": "영구도로점용허가신청수수료",     "note": "연장/도로재질 규격 무관"},
+    # 공공측량 1식 단가(요율 10% 적용 후 금액) — 하도급 공종별 작업내역서 '계' 검토 기준. 공사비 계산에는 쓰지 않음.
+    {"key": "하도급_공공측량", "label": "공공측량 1식 단가", "note": ""},
 ]
+SUBCONTRACT_SURVEY_KEY = "하도급_공공측량"
+
+
+def subcontract_survey_price(year: str | None) -> int:
+    """해당 연도 단가표의 공공측량 1식 단가(요율 적용 후, 미등록이면 0)."""
+    if not year:
+        return 0
+    return int(get_year(str(year)).get(SUBCONTRACT_SURVEY_KEY) or 0)
 
 
 def default_applicable_year() -> int:

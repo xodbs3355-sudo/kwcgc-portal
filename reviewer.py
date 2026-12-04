@@ -486,7 +486,7 @@ _AIRTIGHT_MIN_SEC = 4 * 60     # 기록지 시작~종료 최소 시험 시간 (4
 _EXTRACT_KEY = "_추출"   # 결과 카드에 잠시 붙여 두는 서류 간 대조용 값 (화면·저장 전 제거)
 
 
-def apply_cross_checks(all_results: dict) -> None:
+def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> None:
     """모든 서류 검토가 끝난 뒤 서류끼리 값을 대조해 카드 추가 (all_results 를 직접 수정).
 
     · 기밀시험 시험일자 ↔ 준공계 착공일자: 보통 같은 날(당일 굴착·매설·기밀시험)
@@ -516,6 +516,145 @@ def apply_cross_checks(all_results: dict) -> None:
                                f"시험일자 {_fmt_date(tdate)} ≠ 준공계 착공일자 {_fmt_date(start)} "
                                "— 보통 착공 당일 기밀시험을 하므로 확인 필요" + _AI_READ_NOTE_DOC)
         airtight.append(card)
+
+    # 하도급 작업내역서 날짜 — 착공일(준공계) 이후 ~ 준공일 이전
+    sub = all_results.get("하도급 공종별 작업내역서")
+    if sub and "하도급 공종별 작업내역서" in extracted:
+        sub.append(_doc02_date_card(extracted["하도급 공종별 작업내역서"].get("작업날짜") or [],
+                                    _date_2or4((extracted.get("준공계") or {}).get("착공일자")),
+                                    _date_2or4((project_info or {}).get("date"))))
+
+
+def _review_doc02_combined(files: list, project_info: dict | None,
+                            company: str | None = None) -> list[dict]:
+    """하도급 공종별 작업내역서 — 하이브리드 (AI 추출 + Python 룰 _doc02_apply_rules).
+    작업 날짜(착공일~준공일)는 준공계 착공일이 필요하므로 apply_cross_checks 에서 판정."""
+    if config.USE_MOCK:
+        return MOCK_RESULT
+    if not files:
+        return [make_result("서류 첨부 여부", "NG", "미첨부", "파일이 업로드되지 않음")]
+    prompt = _build_prompt("doc02", "하도급 공종별 작업내역서", project_info)
+    file_parts = [{"mime_type": _get_mime(fn), "data": fb} for fn, fb in files]
+    try:
+        raw = _call_gemini_multifile(prompt, file_parts, company=company, doc_id="doc02")
+        data = _parse_json_object(raw)
+    except Exception as e:
+        return [make_result("AI 데이터 추출 오류", "WARN", "-", str(e)[:300])]
+    results = [make_result("서류 첨부 여부", "OK", f"{len(files)}개 파일 첨부", "첨부 확인")]
+    cards, survey_dates = _doc02_apply_rules(data, project_info)
+    results[0][_EXTRACT_KEY] = {"작업날짜": survey_dates}
+    return results + cards
+
+
+# 공공측량 행 품명에 들어가면 '아예 다른 공종'으로 보는 말 (측량이 같이 있으면 측량으로 봄)
+_OTHER_SERVICE_WORDS = ("비파괴", "천공", "차단", "활관", "용접", "방식")
+
+
+def _doc02_apply_rules(data: dict, project_info: dict | None) -> tuple[list[dict], list[str]]:
+    """하도급 공종별 작업내역서 판정 — (카드 목록, 공공측량 행 날짜 원문 목록) 반환.
+
+    · 공공측량 품명: 비어 있거나 다른 공종 이름(비파괴·천공 등)만 아니면 OK
+      (업체가 고정 양식을 재사용하므로 글자 오인식으로 NG 내지 않음)
+    · 단위·수량: 식 / 1
+    · 공공측량 단가: '계'(요율 10% 적용 후 금액)가 단가표 '공공측량 1식 단가'와 같을 것
+    · 다른 용역 표(활관차단·비파괴 등): 내용이 없을 것 (표 자체가 없어도 OK)
+    """
+    import unit_prices_store
+    pi = project_info or {}
+    tables = [t for t in (data.get("표") or []) if isinstance(t, dict)]
+    survey_rows, other_filled = [], []
+    for t in tables:
+        title = "".join(str(t.get("용역명") or "").split())
+        rows = [r for r in (t.get("행") or []) if isinstance(r, dict)]
+        if "공공측량" in title:
+            survey_rows.extend(rows)
+        else:
+            filled = [r for r in rows if (r.get("품명") or "").strip() or _to_int(r.get("계"))]
+            if filled:
+                other_filled.append((t.get("용역명") or "?", filled))
+    cards: list[dict] = []
+
+    # 1. 공공측량 품명 — 비었거나 다른 공종 이름일 때만 NG
+    def _name(r):
+        return "".join(str(r.get("품명") or "").split())
+
+    def _name_ok(r):
+        n = _name(r)
+        return bool(n) and ("측량" in n or not any(w in n for w in _OTHER_SERVICE_WORDS))
+
+    hits = [r for r in survey_rows if _name_ok(r)]
+    names = " / ".join(str(r.get("품명") or "-") for r in survey_rows) or "-"
+    if hits:
+        cards.append(make_result("공공측량 품명", "OK", names, "공공측량 품명 기재 확인"))
+    elif any(_name(r) for r in survey_rows):
+        cards.append(make_result("공공측량 품명", "NG", names,
+                                 "공공측량 용역 칸에 다른 공종 이름이 적혀 있음" + _AI_READ_NOTE_DOC))
+    else:
+        cards.append(make_result("공공측량 품명", "NG", "-", "공공측량 용역 칸에 품명이 없음" + _AI_READ_NOTE_DOC))
+    row = hits[0] if hits else (survey_rows[0] if survey_rows else None)
+
+    if row is not None:
+        # 2. 단위·수량
+        unit = "".join(str(row.get("단위") or "").split())
+        try:
+            qty = float(row.get("수량")) if row.get("수량") is not None else None
+        except (TypeError, ValueError):
+            qty = None
+        ext = f"{unit or '-'} / {('%g' % qty) if qty is not None else '-'}"
+        if unit == "식" and qty == 1:
+            cards.append(make_result("단위·수량", "OK", ext, "1식 확인"))
+        else:
+            cards.append(make_result("단위·수량", "NG", ext, "단위 '식', 수량 1 이어야 함"))
+
+        # 3. 공공측량 단가 — '계'(요율 10% 적용 후) = 단가표 '공공측량 1식 단가'
+        year = pi.get("year") or str(unit_prices_store.default_applicable_year())
+        std = unit_prices_store.subcontract_survey_price(year)
+        total = _to_int(row.get("계"))
+        if not std:
+            cards.append(make_result("공공측량 단가", "SKIP", _won(total) if total else "-",
+                                     f"{year}년 단가표에 공공측량 단가 미등록 — 연간단가표 › 공공측량 1식 단가 입력 필요"))
+        elif total == std:
+            cards.append(make_result("공공측량 단가", "OK", _won(total),
+                                     f"{year}년 단가표 공공측량 1식 단가 {_won(std)}과 일치(요율 10% 적용 후 금액)"))
+        else:
+            cards.append(make_result("공공측량 단가", "NG", _won(total) if total else "-",
+                                     f"'계'가 {year}년 단가표 공공측량 1식 단가 {_won(std)}과 다름" + _AI_READ_NOTE_DOC))
+
+    # 5. 다른 용역 표
+    if other_filled:
+        desc = ", ".join(f"{n}({len(rs)}행)" for n, rs in other_filled)
+        cards.append(make_result("타 용역 기재 여부", "NG", desc,
+                                 "63A 인입은 공공측량 용역만 해당 — 다른 용역 표에 내용이 있음"))
+    else:
+        cards.append(make_result("타 용역 기재 여부", "OK", "없음", "공공측량 외 용역 기재 없음"))
+
+    dates = [str(r.get("날짜")) for r in ([row] if row is not None else []) if r.get("날짜")]
+    return cards, dates
+
+
+def _doc02_date_card(raw_dates: list, start: datetime.date | None,
+                     done: datetime.date | None) -> dict:
+    """하도급 작업 날짜 — 착공일 이후 ~ 준공일 이전. 연도 없는 표기('7월 1일')는 준공일 연도 사용."""
+    default_year = (done or start or datetime.date.today()).year
+    days = []
+    for s in raw_dates:
+        d = _date_2or4(s) or _parse_date(s, default_year)
+        if d:
+            days.append(d)
+    if not raw_dates:
+        return make_result("작업 날짜", "SKIP", "-", "공공측량 행에 날짜가 없음 — 직접 확인 필요")
+    if not days:
+        return make_result("작업 날짜", "SKIP", " / ".join(raw_dates), "날짜를 읽지 못함 — 직접 확인 필요")
+    d = days[0]
+    probs = []
+    if start and d < start:
+        probs.append(f"착공일 {_fmt_date(start)}보다 이름")
+    if done and d > done:
+        probs.append(f"준공일 {_fmt_date(done)}보다 늦음")
+    if probs:
+        return make_result("작업 날짜", "NG", _fmt_date(d), " / ".join(probs) + _AI_READ_NOTE_DOC)
+    rng = f"{_fmt_date(start) if start else '(착공일 미확인)'} ~ {_fmt_date(done) if done else '(준공일 미입력)'}"
+    return make_result("작업 날짜", "OK", _fmt_date(d), f"착공~준공 기간 {rng} 안")
 
 
 def _review_doc03_combined(files: list, project_info: dict | None,
@@ -1303,6 +1442,10 @@ def _review_document_inner(doc_id: str, doc_name: str, files: list,
         return _review_doc01_combined(
             files, project_info, final_cost, final_cost_meta, company=company
         )
+
+    # doc02 — 하도급 공종별 작업내역서 하이브리드 (AI 추출 + Python 룰)
+    if doc_id == "doc02":
+        return _review_doc02_combined(files, project_info, company=company)
 
     # doc03 — 기밀시험 하이브리드 (AI 추출 + Python 룰)
     if doc_id == "doc03":
