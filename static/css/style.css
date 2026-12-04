@@ -1399,6 +1399,13 @@ button { font-family: inherit; cursor: pointer; }
     letter-spacing: -0.1px;
     margin-left: 0;   /* 라벨 아래(왼쪽 정렬). 들여쓰기는 nbsp로 처리 */
 }
+/* '*' 뒤 문장이 줄바꿈돼도 둘째 줄이 첫 글자(예: 'm당')에 맞춰 시작 */
+.info-hint-hang {
+    display: flex;
+    gap: 0.3em;
+    padding-left: 0.75em;
+}
+.info-hint-hang .hint-star { flex: none; }
 /* 우측 60% — 5개 결과 카드 묶음 */
 .result-summary-right {
     flex: 1;
@@ -2950,6 +2957,14 @@ button { font-family: inherit; cursor: pointer; }
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+/* 서류 행에 파일을 끌고 들어왔을 때 */
+.doc-table tbody tr.is-dragover td {
+    background: #eef0fb;
+}
+.doc-table tbody tr.is-dragover {
+    outline: 2px solid #5e6ad2;
+    outline-offset: -2px;
 }
 /* 파일을 끌고 들어왔을 때 */
 .order-card.is-dragover .order-drop {
