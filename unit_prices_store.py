@@ -23,7 +23,14 @@
 """
 import datetime
 import json
+import logging
 import os
+
+log = logging.getLogger(__name__)
+
+
+class UnitPricesReadError(Exception):
+    """단가표 파일이 있는데 읽지 못함 — 이 상태에서 저장하면 기존 단가를 덮어쓰므로 쓰기를 막는다."""
 
 
 def _resolve_file() -> str:
@@ -96,14 +103,36 @@ def _empty_year() -> dict:
     return data
 
 
-def load_all() -> dict:
+def _read_file() -> dict:
+    """단가표 파일 읽기. 파일이 없으면 {} (처음 사용), 있는데 못 읽으면 UnitPricesReadError."""
     if not os.path.exists(UNIT_PRICES_FILE):
         return {}
     try:
         with open(UNIT_PRICES_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
+            data = json.load(f)
+    except Exception as e:
+        raise UnitPricesReadError(f"단가표 파일({UNIT_PRICES_FILE})을 읽지 못했습니다: {e}") from e
+    if not isinstance(data, dict):
+        raise UnitPricesReadError(f"단가표 파일({UNIT_PRICES_FILE}) 형식이 올바르지 않습니다")
+    return data
+
+
+def load_all() -> dict:
+    """화면 표시·단가 조회용. 읽기 실패 시 오류를 기록하고 빈 단가표로 보여준다(파일은 건드리지 않음)."""
+    try:
+        return _read_file()
+    except UnitPricesReadError as e:
+        log.error("%s — 빈 단가표로 표시, 저장·추가·삭제·초기화는 차단됨", e)
         return {}
+
+
+def _load_for_write() -> dict:
+    """저장 계열 전용 — 읽기 실패 시 예외를 그대로 올려 기존 파일 덮어쓰기를 막는다."""
+    try:
+        return _read_file()
+    except UnitPricesReadError as e:
+        log.error("%s — 쓰기 거부", e)
+        raise
 
 
 def save_all(data: dict) -> None:
@@ -143,14 +172,14 @@ def _ensure_shape(year_data: dict | None) -> dict:
 
 
 def set_year(year: str, prices: dict) -> None:
-    data = load_all()
+    data = _load_for_write()
     data[year] = _ensure_shape(prices)
     save_all(data)
 
 
 def add_year(year: str) -> bool:
     """새 연도 추가. 이미 있으면 False, 추가하면 True."""
-    data = load_all()
+    data = _load_for_write()
     if year in data:
         return False
     data[year] = _empty_year()
@@ -159,7 +188,7 @@ def add_year(year: str) -> bool:
 
 
 def delete_year(year: str) -> None:
-    data = load_all()
+    data = _load_for_write()
     data.pop(year, None)
     save_all(data)
 
@@ -168,7 +197,7 @@ def reset_year(year: str) -> bool:
     """해당 연도의 모든 단가를 0으로 리셋 (연도 자체는 유지).
     존재하지 않는 연도면 False.
     """
-    data = load_all()
+    data = _load_for_write()
     if year not in data:
         return False
     data[year] = _empty_year()
