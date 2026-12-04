@@ -8,7 +8,7 @@ Gemini API 사용량 / 비용 기록 + 집계.
 요금 단가 (Gemini 3.5 Flash-Lite, 2026년 12월 기준):
 - Input:  $0.30 / 1M tokens
 - Output: $2.50 / 1M tokens
-환율은 하루 1회 자동 조회(ECB 기준환율, 아래 get_usd_krw). 실패 시 마지막 값 → 1,500원 (대략값 — 정밀 회계 아님)
+환율은 하루 1회 자동 조회(수출입은행 매매기준율 → 예비 ECB, 아래 get_usd_krw). 실패 시 마지막 값 → 1,500원 (대략값 — 정밀 회계 아님)
 비용은 기록 시점 단가로 저장되므로, 단가 변경 전 기록은 이전 단가($0.075/$0.30) 기준 금액 그대로 남는다.
 """
 import datetime
@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import threading
+import urllib.parse
 import urllib.request
 from collections import defaultdict
 
@@ -41,9 +42,13 @@ PRICE_OUTPUT_PER_M = 2.50
 USD_TO_KRW = 1500   # 환율 조회가 한 번도 성공하지 못했을 때만 쓰는 기본값
 
 # ── 환율 (하루 1회 자동 갱신) ─────────────────────────────────
-# 출처: Frankfurter API (유럽중앙은행 ECB 기준환율, 영업일 16:00 CET 경 갱신, 키 불필요)
+# 1순위: 한국수출입은행 현재환율 Open API — 매매기준율(deal_bas_r), 인증키 필요
+#        (Railway 변수 EXIM_API_KEY). 주말·공휴일·고시 전에는 빈 목록이 오므로 직전 영업일로 거슬러 조회.
+# 2순위: Frankfurter API (유럽중앙은행 ECB 기준환율, 키 불필요) — 수출입은행 조회 실패 시 예비용
 # 마지막으로 받은 환율을 파일에 저장해 두고, 날짜가 바뀌면 다시 조회한다.
-# 조회 실패 시 마지막 저장값 → 그것도 없으면 USD_TO_KRW(1,500) 사용.
+# 둘 다 실패하면 마지막 저장값 → 그것도 없으면 USD_TO_KRW(1,500) 사용.
+EXIM_URL = "https://oapi.koreaexim.go.kr/site/program/financial/exchangeJSON"
+EXIM_LOOKBACK_DAYS = 5      # 오늘 포함 최대 5일 전까지 (연휴 대비)
 FX_URL = "https://api.frankfurter.dev/v1/latest?base=USD&symbols=KRW"
 FX_TIMEOUT_SEC = 3
 FX_FILE = os.path.join(os.path.dirname(USAGE_FILE), "fx_rate.json")
@@ -64,14 +69,59 @@ def _load_fx_file() -> dict:
     return {}
 
 
-def _fetch_fx() -> tuple[float, str]:
-    req = urllib.request.Request(FX_URL, headers={"User-Agent": "kwcgc-portal"})
+def _get_json(url: str):
+    req = urllib.request.Request(url, headers={"User-Agent": "kwcgc-portal"})
     with urllib.request.urlopen(req, timeout=FX_TIMEOUT_SEC) as r:
-        d = json.loads(r.read().decode("utf-8"))
-    rate = float(d["rates"]["KRW"])
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _check_rate(rate: float) -> float:
     if not (500 < rate < 5000):
         raise ValueError(f"비정상 환율 값: {rate}")
-    return rate, str(d.get("date", ""))
+    return rate
+
+
+def _fetch_exim(key: str) -> tuple[float, str]:
+    """수출입은행 매매기준율. 빈 목록(주말·공휴일·고시 전)이면 하루씩 거슬러 올라감."""
+    kst_today = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=9)).date()
+    for back in range(EXIM_LOOKBACK_DAYS):
+        day = (kst_today - datetime.timedelta(days=back)).strftime("%Y%m%d")
+        q = urllib.parse.urlencode({"authkey": key, "searchdate": day, "data": "AP01"})
+        rows = _get_json(f"{EXIM_URL}?{q}")
+        if not isinstance(rows, list):
+            raise ValueError(f"예상과 다른 응답 형식: {type(rows).__name__}")
+        if not rows:
+            continue
+        for row in rows:
+            res = row.get("result")
+            if res is not None and str(res) != "1":
+                # 코드 의미(커뮤니티 자료 기준, 공식 문서 미확인): 2=데이터코드 오류, 3=인증키 오류, 4=일일 제한 초과
+                raise ValueError(f"수출입은행 오류 코드 result={res}")
+            if row.get("cur_unit") == "USD":
+                rate = float(str(row.get("deal_bas_r", "")).replace(",", ""))
+                return _check_rate(rate), day
+        raise ValueError(f"{day} 응답에 USD 항목 없음")
+    raise ValueError(f"최근 {EXIM_LOOKBACK_DAYS}일 모두 빈 응답")
+
+
+def _fetch_ecb() -> tuple[float, str]:
+    d = _get_json(FX_URL)
+    return _check_rate(float(d["rates"]["KRW"])), str(d.get("date", ""))
+
+
+def _fetch_fx() -> tuple[float, str, str]:
+    """반환: (환율, 기준일, 출처). 수출입은행 → ECB 순서."""
+    key = os.environ.get("EXIM_API_KEY", "").strip()
+    if key:
+        try:
+            rate, day = _fetch_exim(key)
+            return rate, day, "수출입은행 매매기준율"
+        except Exception as e:
+            log.warning("수출입은행 환율 조회 실패 — ECB 환율로 대체: %s", e)
+    else:
+        log.warning("EXIM_API_KEY 미설정 — ECB 환율 사용")
+    rate, day = _fetch_ecb()
+    return rate, day, "ECB 기준환율"
 
 
 def get_usd_krw() -> float:
@@ -84,14 +134,14 @@ def get_usd_krw() -> float:
         if _fx_cache.get("checked") == today:
             return _fx_cache["rate"]
         try:
-            rate, rate_date = _fetch_fx()
-            _fx_cache = {"rate": rate, "rate_date": rate_date, "checked": today}
+            rate, rate_date, source = _fetch_fx()
+            _fx_cache = {"rate": rate, "rate_date": rate_date, "source": source, "checked": today}
             try:
                 with open(FX_FILE, "w", encoding="utf-8") as f:
                     json.dump(_fx_cache, f, ensure_ascii=False)
             except Exception as e:
                 log.warning("환율 파일 저장 실패(%s): %s", FX_FILE, e)
-            log.info("환율 갱신: 1 USD = %.2f KRW (기준일 %s)", rate, rate_date)
+            log.info("환율 갱신: 1 USD = %.2f KRW (기준일 %s, %s)", rate, rate_date, source)
         except Exception as e:
             # 실패해도 오늘은 다시 조회하지 않음 (매 호출마다 3초씩 기다리지 않도록)
             fallback = _fx_cache.get("rate") or USD_TO_KRW
