@@ -475,6 +475,154 @@ def _review_doc06_combined(files: list, project_info: dict | None,
     return _doc06_apply_rules(data, project_info)
 
 
+def _review_doc04_combined(files: list, project_info: dict | None,
+                            company: str | None = None) -> list[dict]:
+    """융착 데이터 — 하이브리드 (AI 추출 + Python 룰 _doc04_apply_rules)."""
+    if config.USE_MOCK:
+        return MOCK_RESULT
+    if not files:
+        return [make_result("서류 첨부 여부", "NG", "미첨부", "파일이 업로드되지 않음")]
+    prompt = _build_prompt("doc04", "융착 데이터", project_info)
+    file_parts = [{"mime_type": _get_mime(fn), "data": fb} for fn, fb in files]
+    try:
+        raw = _call_gemini_multifile(prompt, file_parts, company=company, doc_id="doc04")
+        data = _parse_json_object(raw)
+    except Exception as e:
+        return [make_result("AI 데이터 추출 오류", "WARN", "-", str(e)[:300])]
+    results = [make_result("서류 첨부 여부", "OK", f"{len(files)}개 파일 첨부", "첨부 확인")]
+    return results + _doc04_apply_rules(data, project_info)
+
+
+def _date_2or4(s) -> datetime.date | None:
+    """'2026-07-13' / '26-07-13' / '2026년 07월 13일' → date (두 자리 연도는 2000년대)."""
+    nums = re.findall(r"\d+", str(s or ""))
+    if len(nums) >= 3 and len(nums[0]) == 2:
+        nums[0] = "20" + nums[0]
+    try:
+        if len(nums) >= 3 and len(nums[0]) == 4:
+            return datetime.date(int(nums[0]), int(nums[1]), int(nums[2]))
+    except ValueError:
+        return None
+    return None
+
+
+_AI_READ_NOTE = (" ※ AI 판독값입니다. 스캔 해상도가 낮으면 숫자·글자를 잘못 읽을 수 있으니, "
+                 "서류와 다르면 '시공관리자 확인(OK 처리)'으로 처리하세요.")
+
+
+def _doc04_apply_rules(data: dict, project_info: dict | None) -> list[dict]:
+    """융착 데이터 판정 — 공사명 / 융착 일자 / 작업결과 / 융착시간 4개 카드.
+
+    · 공사명: 표지 공사명 = 입력(발주서) 공사명 (띄어쓰기 차이만 허용)
+    · 융착 일자: 결과표 작업일자가 표지 시공일자와 같고, 준공일보다 늦지 않을 것
+    · 작업결과: '공정 완료'가 아니면 공사지원담당자 서명이 있어야 OK, 없으면 NG(서명 필요 안내)
+    · 융착시간: 실제 융착시간 ≥ 규정 융착시간
+    """
+    pi = project_info or {}
+    covers = [c for c in (data.get("표지") or []) if isinstance(c, dict)]
+    slips = [r for r in (data.get("결과표") or []) if isinstance(r, dict)]
+    out: list[dict] = []
+
+    def tag(r, i):
+        return f"융착번호 {r.get('융착번호') or '?'}" if r.get("융착번호") else f"결과표 {i}번째"
+
+    # 1. 공사명
+    if not covers:
+        out.append(make_result("공사명 확인", "SKIP", "-", "표지(공사명 칸)를 찾지 못함 — 직접 확인 필요"))
+    else:
+        bad, names = [], []
+        for c in covers:
+            nm = (c.get("공사명") or "").strip()
+            names.append(nm or "-")
+            st, note = _project_name_match(pi.get("name") or "", nm)
+            if st != "OK":
+                bad.append((st, note))
+        uniq = " / ".join(dict.fromkeys(names))
+        if not bad:
+            out.append(make_result("공사명 확인", "OK", uniq, "표지 공사명이 입력 공사명과 일치"))
+        else:
+            st = "NG" if any(b[0] == "NG" for b in bad) else "SKIP"
+            out.append(make_result("공사명 확인", st, uniq, bad[0][1]))
+
+    # 2. 융착 일자
+    cover_dates = {d for d in (_date_2or4(c.get("시공일자")) for c in covers) if d}
+    done = _date_2or4(pi.get("date"))
+    if not slips:
+        out.append(make_result("융착 일자 확인", "NG", "-", "융착결과표를 찾지 못함 — 첨부 파일 확인 필요"))
+    else:
+        probs, days = [], []
+        for i, r in enumerate(slips, 1):
+            d = _date_2or4(r.get("작업일자"))
+            if not d:
+                probs.append(f"{tag(r, i)} 작업일자 판독 불가")
+                continue
+            days.append(d)
+            if cover_dates and d not in cover_dates:
+                probs.append(f"{tag(r, i)} 작업일 {_fmt_date(d)} ≠ 표지 시공일자 "
+                             + ", ".join(_fmt_date(x) for x in sorted(cover_dates)))
+            if done and d > done:
+                probs.append(f"{tag(r, i)} 작업일 {_fmt_date(d)}이 준공일 {_fmt_date(done)}보다 늦음")
+        ext = ", ".join(_fmt_date(x) for x in sorted(set(days))) or "-"
+        if probs:
+            out.append(make_result("융착 일자 확인", "NG", ext, " / ".join(probs)))
+        else:
+            extra = "" if cover_dates else " (표지 시공일자 없음 — 준공일 기준만 확인)"
+            if not done:
+                extra += " (입력 준공일자 없음 — 준공일 비교 생략)"
+            out.append(make_result("융착 일자 확인", "OK", ext,
+                                   f"결과표 {len(slips)}장 작업일이 시공일자와 일치, 준공일 이전{extra}"))
+
+    # 3. 작업결과
+    if slips:
+        need_sign, signed = [], []
+        for i, r in enumerate(slips, 1):
+            res = (r.get("작업결과") or "").strip()
+            if "공정완료" in "".join(res.split()):
+                continue
+            label = f"{tag(r, i)} '{res or '판독 불가'}'"
+            if r.get("담당자_서명") is True:
+                basis = (r.get("서명_근거") or "").strip()
+                signed.append(label + (f" — 서명 확인(AI 판독: {basis})" if basis else " — 서명 확인"))
+            else:
+                need_sign.append(label)
+        if need_sign:
+            out.append(make_result("작업결과 확인", "NG",
+                                   f"전체 {len(slips)}장 중 공정 완료 아님 {len(need_sign) + len(signed)}장",
+                                   "공정 완료가 아닌 융착이 있습니다: " + ", ".join(need_sign)
+                                   + " → 공사지원담당자(도시가스) 확인 서명이 필요합니다."
+                                   + (" / 서명 확인: " + ", ".join(signed) if signed else "")
+                                   + _AI_READ_NOTE))
+        elif signed:
+            out.append(make_result("작업결과 확인", "OK",
+                                   f"전체 {len(slips)}장 중 공정 완료 아님 {len(signed)}장(서명 확인)",
+                                   "공정 완료가 아닌 융착에 담당자 서명 있음: " + ", ".join(signed)))
+        else:
+            out.append(make_result("작업결과 확인", "OK", f"결과표 {len(slips)}장",
+                                   f"결과표 {len(slips)}장 모두 '공정 완료'"))
+
+    # 4. 융착시간
+    if slips:
+        short, unread = [], []
+        for i, r in enumerate(slips, 1):
+            req, act = _to_int(r.get("규정융착시간_초")), _to_int(r.get("융착시간_초"))
+            if req is None or act is None:
+                unread.append(tag(r, i))
+            elif act < req:
+                short.append(f"{tag(r, i)} 융착 {act}초 < 규정 {req}초")
+        if short:
+            out.append(make_result("융착시간 확인", "NG",
+                                   f"전체 {len(slips)}장 중 시간 부족 {len(short)}장",
+                                   " / ".join(short) + _AI_READ_NOTE))
+        elif unread and len(unread) == len(slips):
+            out.append(make_result("융착시간 확인", "SKIP", "-", "융착시간 판독 불가 — 직접 확인 필요"))
+        else:
+            note = f"결과표 {len(slips) - len(unread)}장 모두 융착시간 ≥ 규정시간"
+            if unread:
+                note += f" (판독 불가: {', '.join(unread)})"
+            out.append(make_result("융착시간 확인", "OK", f"{len(slips)}장", note))
+    return out
+
+
 def _normalize_date_for_match(s) -> str:
     """일자 정규화 — MM/DD, YYYY-MM-DD, YYYY.MM.DD 등 → MMDD 4자리.
     매칭 비교용. 형식 차이 흡수.
@@ -942,6 +1090,10 @@ def review_document(doc_id: str, doc_name: str, files: list,
         return _review_doc01_combined(
             files, project_info, final_cost, final_cost_meta, company=company
         )
+
+    # doc04 — 융착 데이터 하이브리드 (AI 추출 + Python 룰)
+    if doc_id == "doc04":
+        return _review_doc04_combined(files, project_info, company=company)
 
     # doc06 — 6개 파일 멀티파일 통합 호출 (특수 처리)
     if doc_id == "doc06":
