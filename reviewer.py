@@ -489,8 +489,8 @@ _EXTRACT_KEY = "_추출"   # 결과 카드에 잠시 붙여 두는 서류 간 �
 def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> None:
     """모든 서류 검토가 끝난 뒤 서류끼리 값을 대조해 카드 추가 (all_results 를 직접 수정).
 
-    · 기밀시험 시험일자 ↔ 준공계 착공일자: 보통 같은 날(당일 굴착·매설·기밀시험)
-      → 다르면 WARN (반드시 같아야 하는 것은 아니므로 NG 아님)
+    · 기밀시험 시험일자 ↔ 준공계 착공일자: 같은 날이어야 함
+      → 다르면 기밀시험·준공계 양쪽 모두 NG (서류끼리 안 맞으면 양쪽 NG 원칙)
     대조용 값(_추출)은 확인 후 모든 카드에서 제거한다.
     """
     extracted: dict[str, dict] = {}
@@ -503,6 +503,7 @@ def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> N
     if airtight and "기밀시험 데이터" in extracted:
         tdate = _date_2or4(extracted["기밀시험 데이터"].get("시험일자"))
         start = _date_2or4((extracted.get("준공계") or {}).get("착공일자"))
+        done_card = None    # 준공계 쪽에 붙일 대조 카드 (두 날짜를 모두 읽었을 때만)
         if not tdate:
             card = make_result("착공일 대조", "SKIP", "-", "기밀시험 시험일자를 읽지 못해 착공일 대조 생략")
         elif not start:
@@ -511,18 +512,29 @@ def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> N
         elif tdate == start:
             card = make_result("착공일 대조", "OK", _fmt_date(tdate),
                                f"시험일자가 준공계 착공일자 {_fmt_date(start)}와 같음")
+            done_card = make_result("기밀시험 시험일자 대조", "OK", _fmt_date(start),
+                                    f"착공일자가 기밀시험 시험일자 {_fmt_date(tdate)}와 같음")
         else:
-            card = make_result("착공일 대조", "WARN", _fmt_date(tdate),
-                               f"시험일자 {_fmt_date(tdate)} ≠ 준공계 착공일자 {_fmt_date(start)} "
-                               "— 보통 착공 당일 기밀시험을 하므로 확인 필요" + _AI_READ_NOTE_DOC)
+            card = make_result("착공일 대조", "NG", _fmt_date(tdate),
+                               f"시험일자 {_fmt_date(tdate)} ≠ 준공계 착공일자 {_fmt_date(start)}" + _AI_READ_NOTE_DOC)
+            done_card = make_result("기밀시험 시험일자 대조", "NG", _fmt_date(start),
+                                    f"착공일자 {_fmt_date(start)} ≠ 기밀시험 시험일자 {_fmt_date(tdate)}" + _AI_READ_NOTE_DOC)
         airtight.append(card)
+        if done_card is not None and all_results.get("준공계"):
+            all_results["준공계"].append(done_card)
 
     # 하도급 작업내역서 날짜 — 착공일(준공계) 이후 ~ 준공일 이전
+    # → 벗어나면 하도급·준공계 양쪽 NG
     sub = all_results.get("하도급 공종별 작업내역서")
     if sub and "하도급 공종별 작업내역서" in extracted:
-        sub.append(_doc02_date_card(extracted["하도급 공종별 작업내역서"].get("작업날짜") or [],
-                                    _date_2or4((extracted.get("준공계") or {}).get("착공일자")),
-                                    _date_2or4((project_info or {}).get("date"))))
+        card = _doc02_date_card(extracted["하도급 공종별 작업내역서"].get("작업날짜") or [],
+                                _date_2or4((extracted.get("준공계") or {}).get("착공일자")),
+                                _date_2or4((project_info or {}).get("date")))
+        sub.append(card)
+        if card["결과"] in ("OK", "NG") and all_results.get("준공계"):
+            all_results["준공계"].append(make_result(
+                "하도급 작업 날짜 대조", card["결과"], card["추출값"],
+                "하도급 공종별 작업내역서 작업 날짜 — " + card["비고"]))
 
 
 def _review_doc02_combined(files: list, project_info: dict | None,
