@@ -1046,6 +1046,8 @@ def admin_usage():
 
     # Gemini 모델 ID → 화면 표시명
     model_display_map = {
+        "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
+        "gemini-3.5-flash": "Gemini 3.5 Flash",
         "gemini-2.5-flash-lite": "Gemini 2.5 Flash Lite",
         "gemini-2.5-flash": "Gemini 2.5 Flash",
         "gemini-2.5-pro": "Gemini 2.5 Pro",
