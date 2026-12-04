@@ -125,7 +125,8 @@ MOCK_RESULT = [
     make_result("공사명 확인",    "WARN", "-", "AI 키 없음 — 수동 확인 필요"),
     make_result("준공일자 확인",  "WARN", "-", "AI 키 없음 — 수동 확인 필요"),
     make_result("준공금액 확인",  "WARN", "-", "AI 키 없음 — 수동 확인 필요"),
-    make_result("서명/날인 여부", "WARN", "-", "AI 키 없음 — 수동 확인 필요"),
+    make_result("업체명 확인",    "WARN", "-", "AI 키 없음 — 수동 확인 필요"),
+    make_result("대표이사 직인",  "WARN", "-", "AI 키 없음 — 수동 확인 필요"),
 ]
 
 
@@ -136,9 +137,8 @@ def _project_name_match(input_name: str, doc_name: str) -> tuple[str, str]:
     OK 케이스:
       · 완전 일치
       · 띄어쓰기 차이만 있음 (공백 제거 후 동일)
-      · 선두 시·군 단위 누락만 있음 (예: 입력 "효자동 ..." vs 서류 "춘천시 효자동 ...")
 
-    NG: 그 외 모든 차이 (한 글자 오타 포함)
+    NG: 그 외 모든 차이 (한 글자 오타, 시·군 누락 포함) — 준공계 공사명은 정확해야 함
     SKIP: 입력 또는 서류 공사명 없음
     """
     raw_a = (input_name or "").strip()
@@ -155,14 +155,7 @@ def _project_name_match(input_name: str, doc_name: str) -> tuple[str, str]:
             return ("OK", "입력값과 동일")
         return ("OK", f"띄어쓰기 차이만 있음 (입력 '{raw_a}' / 서류 '{raw_b}')")
 
-    # 2. 선두 시/군 단위 제거 후 비교 (예: "춘천시효자동..." → "효자동...")
-    strip_region = lambda s: re.sub(r"^[가-힣]+(시|군)", "", s)
-    norm_a = strip_region(no_space_a)
-    norm_b = strip_region(no_space_b)
-    if norm_a == norm_b:
-        return ("OK", f"시·군 단위 누락 차이만 있음 (입력 '{raw_a}' / 서류 '{raw_b}')")
-
-    # 3. 그 외 모두 NG
+    # 2. 그 외 모두 NG (시·군 누락도 NG)
     return ("NG", f"불일치: 입력 '{raw_a}' / 서류 '{raw_b}'")
 
 
@@ -196,7 +189,7 @@ def _amount_match(final_cost: int | None,
                   doc_amounts,
                   final_cost_meta: str | None) -> tuple[str, str, str]:
     """준공금액 매칭 — 2단계 검증.
-    1차: 서류 내 모든 금액 표기가 동일한지
+    1차: 서류 내 모든 준공금액 표기가 동일한지 (라벨에 '계약'이 든 계약금액은 제외)
     2차: 그 값이 계산값(단가표+일시점용료+영구신청수수료)과 일치하는지
 
     doc_amounts: [{"라벨": str, "원본": str, "값": int|null}, ...]  또는 None
@@ -206,8 +199,12 @@ def _amount_match(final_cost: int | None,
         return ("SKIP", "-", "서류에서 준공금액 추출 실패")
 
     items: list[tuple[str, str, int]] = []  # (라벨, 원본, 값)
+    excluded_contract = 0   # 계약금액(=발주금액)은 준공금액과 다를 수 있어 비교에서 제외
     for it in doc_amounts:
         if not isinstance(it, dict):
+            continue
+        if "계약" in str(it.get("라벨") or ""):
+            excluded_contract += 1
             continue
         v = it.get("값")
         if v is None:
@@ -223,6 +220,8 @@ def _amount_match(final_cost: int | None,
         ))
 
     if not items:
+        if excluded_contract:
+            return ("SKIP", "-", "서류에서 준공금액 표기를 찾지 못함 (계약금액만 있음 — 계약금액은 비교 제외)")
         return ("SKIP", "-", "서류에서 유효한 금액 추출 실패")
 
     values = [v for (_, _, v) in items]
@@ -254,19 +253,45 @@ def _amount_match(final_cost: int | None,
 
 
 def _signature_check(data: dict) -> tuple[str, str, str]:
-    """서명/날인 체크."""
-    sig = data.get("서명_날인")
+    """대표이사 직인 체크 (대표이사 이름 옆 회사 직인)."""
+    sig = data.get("대표이사_직인")
+    basis = (data.get("대표이사_직인_근거") or "").strip()
+    tail = f" (AI 판독: {basis})" if basis else ""
     if sig is True:
-        return ("OK", "있음", "서명 또는 날인 확인됨")
+        return ("OK", "있음", "대표이사 직인 확인됨" + tail)
     if sig is False:
-        return ("NG", "없음", "서명 또는 날인 누락")
-    return ("SKIP", "-", "서명/날인 여부 추출 실패")
+        return ("NG", "없음", "대표이사 직인 누락 (서명만 있거나 도장 없음)" + tail)
+    return ("SKIP", "-", "대표이사 란을 찾지 못함 — 직접 확인 필요" + tail)
+
+
+_CORP_WORDS = re.compile(r"주식회사|유한회사|\(주\)|㈜|\(유\)")
+
+
+def _company_core(name: str) -> str:
+    """업체명 핵심 두 글자 — 공백·법인 표기 제거 후 앞 두 글자 (예: '(주)태광건설' → '태광')."""
+    s = _CORP_WORDS.sub("", "".join((name or "").split()))
+    return s[:2]
+
+
+def _company_check(ref_name: str, doc_name: str) -> tuple[str, str, str]:
+    """업체명 — 발주서 업체명의 핵심 두 글자가 준공계 업체명에 들어 있으면 OK."""
+    extracted = (doc_name or "").strip() or "-"
+    core = _company_core(ref_name)
+    if not core:
+        return ("SKIP", extracted, "발주서 업체명 없음 — 비교 생략 (발주서를 첨부하세요)")
+    if not (doc_name or "").strip():
+        return ("SKIP", "-", "서류에서 업체명 추출 실패")
+    doc_norm = "".join(doc_name.split())
+    if core in doc_norm:
+        return ("OK", extracted, f"발주서 업체 '{ref_name}'와 일치 ('{core}')")
+    return ("NG", extracted, f"업체 불일치: 발주서 '{ref_name}' / 준공계 '{doc_name.strip()}'")
 
 
 def _doc01_apply_rules(data: dict, project_info: dict | None,
                        final_cost: int | None,
                        final_cost_meta: str | None) -> list[dict]:
-    """doc01 추출 데이터에 Python 룰 적용 → 4개 카드 반환."""
+    """doc01 추출 데이터에 Python 룰 적용 → 5개 카드 반환
+    (공사명·준공일자·준공금액·업체명·대표이사 직인)."""
     pi = project_info or {}
     results: list[dict] = []
 
@@ -292,9 +317,14 @@ def _doc01_apply_rules(data: dict, project_info: dict | None,
     )
     results.append(make_result("준공금액 확인", status, extracted, note))
 
-    # 서명/날인 여부
+    # 업체명 — 발주서 업체명 기준 (핵심 두 글자, 예: '국도')
+    ref_company = ((pi.get("order") or {}).get("company") or "")
+    status, extracted, note = _company_check(ref_company, data.get("업체명") or "")
+    results.append(make_result("업체명 확인", status, extracted, note))
+
+    # 대표이사 직인
     status, extracted, note = _signature_check(data)
-    results.append(make_result("서명/날인 여부", status, extracted, note))
+    results.append(make_result("대표이사 직인", status, extracted, note))
 
     return results
 
