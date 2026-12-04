@@ -131,8 +131,12 @@ def _format_unit_prices(unit_prices: dict) -> str:
             parts.append(f"    {lk:>4}  | {asp:>12,} | {conc:>12,}")
         parts.append("• 가산 항목 (연장/도로재질 규격 무관)")
         for item in unit_prices_store.RIGHT_COLUMN_ITEMS:
+            if item["key"] == unit_prices_store.SUBCONTRACT_SURVEY_KEY:
+                continue
             v = data.get(item["key"], 0)
             parts.append(f"    - {item['label']}: {v:,}원")
+        sv = data.get(unit_prices_store.SUBCONTRACT_SURVEY_KEY, 0)
+        parts.append(f"• 공공측량 1식 단가 (요율 10% 적용 후, 하도급 공종별 작업내역서 검토 기준 — 공사비에는 미포함): {sv:,}원")
         parts.append("")
 
     parts.append("[최종 공사비 산정 룰]")
