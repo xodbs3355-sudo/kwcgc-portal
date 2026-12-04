@@ -276,6 +276,27 @@ def logout():
     return redirect(url_for("login"))
 
 
+@app.route("/project/new", methods=["POST"])
+def new_project():
+    """새 공사 — 준공정보·발주서·첨부 파일·검토 결과·OK 처리·챗봇 대화를 비움.
+    로그인 상태와 단가 적용 연도는 유지. (검토한 공사는 브라우저에 자동 저장돼 '공사 불러오기'로 복원 가능)"""
+    if "company" not in session:
+        return jsonify({"ok": False, "error": "로그인이 필요합니다."}), 401
+    year = (session.get("project_info") or {}).get("year")
+    clear_uploaded()
+    chat_id = session.pop("chat_id", None)
+    if chat_id:
+        try:
+            chat.clear(chat_id)
+        except Exception as e:
+            app.logger.warning("새 공사: 챗봇 대화 정리 실패(무시하고 계속): %s", e)
+    for key in ("review_results", "manual_overrides", "just_reviewed"):
+        session.pop(key, None)
+    session["project_info"] = {"year": year} if year else {}
+    session["skips"] = {d["id"]: True for d in DOCUMENTS if d.get("default_skip")}
+    return jsonify({"ok": True, "redirect": url_for("index")})
+
+
 @app.route("/upload/<doc_id>", methods=["POST"])
 def upload_file(doc_id: str):
     """단일 서류 항목의 파일 업로드 (다중 가능)."""

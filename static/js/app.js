@@ -600,3 +600,22 @@ document.querySelectorAll('.project-info-input').forEach((el) => {
   el.addEventListener('input', () => refreshEmptyState(el));
   el.addEventListener('change', () => refreshEmptyState(el));
 });
+
+// ── 새 공사 (입력·첨부·검토 결과 초기화) ─────────────────────────
+const newProjectBtn = document.getElementById('new-project-btn');
+if (newProjectBtn) {
+  newProjectBtn.addEventListener('click', async () => {
+    if (!confirm('현재 입력값과 첨부 파일, 검토 결과가 모두 지워집니다.\n'
+               + '(검토를 마친 공사는 \'공사 불러오기\'로 다시 열 수 있습니다)\n\n새 공사를 시작할까요?')) return;
+    newProjectBtn.disabled = true;
+    try {
+      const res = await fetch('/project/new', { method: 'POST' });
+      const data = await res.json();
+      if (data.ok) { window.location.href = data.redirect; return; }
+      alert('초기화 실패: ' + (data.error || '알 수 없는 오류'));
+    } catch (err) {
+      alert('초기화 오류: ' + err.message);
+    }
+    newProjectBtn.disabled = false;
+  });
+}

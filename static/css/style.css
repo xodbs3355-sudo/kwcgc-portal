@@ -2937,6 +2937,23 @@ button { font-family: inherit; cursor: pointer; }
     padding: 10px 16px;
     margin-bottom: 10px;
 }
+/* 새 공사 버튼 — 발주서 칸 오른쪽 */
+.new-project-btn {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 14px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #4a5160;
+    background: #fff;
+    border: 1px solid #c9ccd4;
+    border-radius: 6px;
+    cursor: pointer;
+}
+.new-project-btn:hover { background: #f3f4f7; border-color: #9b9fa8; }
 .order-card-title {
     flex: none;
     min-width: 52px;
