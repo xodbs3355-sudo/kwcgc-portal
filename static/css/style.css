@@ -702,6 +702,7 @@ button { font-family: inherit; cursor: pointer; }
     white-space: nowrap;
     vertical-align: 1px;
 }
+.form-dl-btn svg { vertical-align: -1px; margin-right: 3px; }
 .form-dl-btn:hover { background: #dfe3fa; }
 .doc-table td.col-name:has(.form-dl-btn) { white-space: nowrap; }
 .doc-table .col-skip  { width: 7%; }
