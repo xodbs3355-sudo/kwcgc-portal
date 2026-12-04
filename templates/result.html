@@ -477,7 +477,7 @@ document.querySelectorAll('.btn-override-toggle').forEach(btn => {
                     <span class="status-badge status-{{ item['결과']|lower }}">{{ item['결과'] }}</span>
                     <span class="checklist-title">{{ item['항목'] }}</span>
                     {% if item.get('검토자_확인') %}
-                      <span class="reviewer-confirmed-label">검토자 확인 (원본 {{ item['원본_결과'] }})</span>
+                      <span class="reviewer-confirmed-label">시공관리자 확인 (원본 {{ item['원본_결과'] }})</span>
                     {% endif %}
                   </div>
                   {% if item.get('추출값') and item['추출값'] not in ('-', '') %}
@@ -490,14 +490,14 @@ document.querySelectorAll('.btn-override-toggle').forEach(btn => {
                     <div class="checklist-meta override-action">
                       <button type="button" class="btn-override-toggle btn-override-cancel"
                               data-doc-name="{{ doc.name }}" data-item-idx="{{ loop.index0 }}" data-action="cancel">
-                        검토자 확인 취소
+                        시공관리자 확인 취소
                       </button>
                     </div>
                   {% elif item['결과'] != 'OK' %}
                     <div class="checklist-meta override-action">
                       <button type="button" class="btn-override-toggle btn-override-confirm"
                               data-doc-name="{{ doc.name }}" data-item-idx="{{ loop.index0 }}" data-action="confirm">
-                        ✓ 검토자 확인: OK 처리
+                        ✓ 시공관리자 확인(OK 처리)
                       </button>
                     </div>
                   {% endif %}

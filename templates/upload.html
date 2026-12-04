@@ -33,6 +33,15 @@
         {% endif %}
       </div>
     </div>
+    <button type="button" class="new-project-btn" id="new-project-btn" title="입력값·첨부 파일·검토 결과를 비우고 새 공사 시작">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+        <polyline points="14 2 14 8 20 8"/>
+        <line x1="12" y1="12" x2="12" y2="18"/><line x1="9" y1="15" x2="15" y2="15"/>
+      </svg>
+      새 공사
+    </button>
   </div>
   {% if order and not order.get('new_format') %}
   <div class="order-note">이전 양식 발주서입니다. 기존관 PLP · 도로재질 · 영구신청수수료는 직접 입력하세요.</div>
@@ -105,7 +114,7 @@
           <line x1="12" y1="9" x2="12" y2="13"/>
           <line x1="12" y1="17" x2="12.01" y2="17"/>
         </svg>
-        총 사용금액
+        실제 총 사용금액
       </span>
     </div>
     <div class="project-info-field project-info-field-fee">
