@@ -178,7 +178,7 @@
         {% for doc in documents %}
         <tr data-doc-id="{{ doc.id }}" {% if skips.get(doc.id) %}class="is-skipped"{% endif %}>
           <td class="col-no"><span class="num-badge">{{ doc.num }}</span></td>
-          <td class="col-name">{{ doc.name }}{% if doc.id == 'doc06' %}<a class="form-dl-btn" href="{{ url_for('static', filename='forms/safety_usage_form.hwp') }}" download="산업안전보건관리비 사용내역서(양식).hwp" title="산업안전보건관리비 사용내역서 현행 양식 내려받기">양식(HWP)</a>{% endif %}</td>
+          <td class="col-name">{{ doc.name }}{% if doc.id == 'doc06' %}<a class="form-dl-btn" href="{{ url_for('static', filename='forms/safety_usage_form.hwp') }}" download="산업안전보건관리비 사용내역서(양식).hwp" title="산업안전보건관리비 사용내역서 현행 양식 내려받기"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>양식(HWP)</a>{% endif %}</td>
           <td class="col-skip">
             <input type="checkbox" class="skip-check" data-doc-id="{{ doc.id }}"
                    {% if skips.get(doc.id) %}checked{% endif %}>
