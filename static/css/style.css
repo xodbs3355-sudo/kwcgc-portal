@@ -758,6 +758,11 @@ button { font-family: inherit; cursor: pointer; }
     overflow: hidden;
     transition: border-color 0.18s, background 0.18s, box-shadow 0.18s;
 }
+.order-card { cursor: pointer; }
+.order-card.is-active {
+    background: #f5f6fc;
+}
+.order-card.is-active .hint-box,
 .doc-table tbody tr.is-active .hint-box {
     border-color: #5e6ad2;             /* 활성 시 진한 보라 */
     border-width: 1.5px;

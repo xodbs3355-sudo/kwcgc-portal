@@ -344,6 +344,7 @@ document.querySelectorAll('.skip-check').forEach((cb) => {
 
 // ── 행 클릭 → 활성화 (클립보드 paste 대상) ───────────────────────
 let activeDocId = null;
+let activeOrder = false;   // 발주서 칸이 붙여넣기 대상인지
 
 document.querySelectorAll('.doc-table tbody tr').forEach((row) => {
   row.addEventListener('click', (e) => {
@@ -359,6 +360,10 @@ function setActiveRow(row) {
   document.querySelectorAll('.doc-table tbody tr.is-active').forEach((r) => {
     r.classList.remove('is-active');
   });
+  // 서류 행과 발주서 칸은 붙여넣기 대상이 한 곳만 되도록 서로 선택 해제
+  const oc = document.getElementById('order-card');
+  if (oc) oc.classList.remove('is-active');
+  activeOrder = false;
   if (row) {
     row.classList.add('is-active');
     activeDocId = row.dataset.docId;
@@ -387,8 +392,15 @@ document.addEventListener('paste', async (e) => {
 
   e.preventDefault();
 
+  // 발주서 칸이 선택된 경우 → 발주서로 첨부 (버튼·드래그앤드롭과 같은 처리)
+  if (activeOrder) {
+    if (files.length > 1) alert('발주서는 1개만 첨부합니다. 첫 번째 파일을 사용합니다.');
+    uploadOrderFile(files[0]);
+    return;
+  }
+
   if (!activeDocId) {
-    alert('행을 먼저 클릭해서 선택한 다음 Ctrl+V 로 붙여넣으세요.');
+    alert('발주서 칸 또는 서류 행을 먼저 클릭해서 선택한 다음 Ctrl+V 로 붙여넣으세요.');
     return;
   }
 
@@ -548,6 +560,13 @@ if (orderFile) {
 
 const orderCard = document.getElementById('order-card');
 if (orderCard) {
+  // 클릭 → 발주서 칸을 붙여넣기(Ctrl+V) 대상으로 선택 (서류 행 선택과 같은 방식)
+  orderCard.addEventListener('click', (e) => {
+    if (e.target.closest('input, textarea, button, label, a')) return;
+    setActiveRow(null);
+    orderCard.classList.add('is-active');
+    activeOrder = true;
+  });
   let dragDepth = 0;   // 자식 요소 위를 지날 때 깜빡임 방지
   orderCard.addEventListener('dragenter', (e) => {
     e.preventDefault(); dragDepth++; orderCard.classList.add('is-dragover');
