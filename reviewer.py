@@ -3,6 +3,7 @@
 """
 import io
 import json
+import datetime
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -440,8 +441,8 @@ def _review_doc06_combined(files: list, project_info: dict | None,
             "AI 데이터 추출 오류", "WARN", "-", str(e)[:300]
         )]
 
-    # Step 2: Python에서 룰 적용
-    return _doc06_apply_rules(data)
+    # Step 2: Python에서 룰 적용 (발주서 계상액·준공일·산안비 입력칸 대조 포함)
+    return _doc06_apply_rules(data, project_info)
 
 
 def _normalize_date_for_match(s) -> str:
@@ -514,29 +515,97 @@ def _name_loose_match(name_a: str, name_b: str) -> tuple[bool, str]:
     return (False, "")
 
 
-def _doc06_apply_rules(data: dict) -> list[dict]:
+_DOC06_FORM_GUIDE = ("현행 양식이 아닙니다. 업로드 화면 › 7. 산업안전보건관리비 내역서 › "
+                     "[양식(HWP)]에서 내려받아 작성하세요.")
+
+
+def _to_int(v) -> int | None:
+    """AI 추출 금액 → 정수 (콤마·원·₩ 문자열도 허용). 변환 불가면 None."""
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return int(round(v))
+    digits = re.sub(r"[^\d.\-]", "", str(v))
+    try:
+        return int(round(float(digits))) if digits else None
+    except ValueError:
+        return None
+
+
+def _parse_date(s, default_year: int | None = None) -> datetime.date | None:
+    """'2026-07-13', '2026.07.13', '2026/07/06', '07/06'(연도 없음) → date. 실패 시 None."""
+    nums = re.findall(r"\d+", str(s or ""))
+    try:
+        if len(nums) >= 3 and len(nums[0]) == 4:
+            return datetime.date(int(nums[0]), int(nums[1]), int(nums[2]))
+        if len(nums) == 2 and default_year:
+            return datetime.date(default_year, int(nums[0]), int(nums[1]))
+    except ValueError:
+        return None
+    return None
+
+
+def _fmt_date(d: datetime.date | None) -> str:
+    return d.strftime("%Y.%m.%d") if d else "-"
+
+
+def _site_match(name_a: str, name_b: str) -> tuple[bool, str]:
+    """공사명 느슨한 비교 — 지번(예: 159-5)이 둘 다 있으면 지번으로 판단.
+    '춘천시'·'번지'·'인입공급관' 같은 앞뒤 표기 차이는 문제 삼지 않는다."""
+    a, b = (name_a or "").strip(), (name_b or "").strip()
+    if not a or not b:
+        return (True, "비교 대상 없음")
+    ta, tb = _addr_token(a), _addr_token(b)
+    if ta and tb:
+        return (ta == tb, f"지번 {ta} vs {tb}")
+    ok, reason = _name_loose_match(a, b)
+    if ok:
+        return (True, reason)
+    # 지번이 한쪽에만 있거나 없음 → 공백 제거 후 짧은 쪽이 긴 쪽에 포함되면 일치
+    na, nb = "".join(a.split()), "".join(b.split())
+    return ((na in nb) or (nb in na), "표기 비교")
+
+
+def _sum_by_item(rows: list, name_key: str, amount_key: str) -> dict:
+    """품명별 금액 합계 {정규화 품명: [원래 품명, 합계]}."""
+    out: dict = {}
+    for r in rows or []:
+        name = (r.get(name_key) or "").strip()
+        amt = _to_int(r.get(amount_key)) or 0
+        key = _normalize_item_for_match(name)
+        if not key:
+            continue
+        if key not in out:
+            out[key] = [name, 0]
+        out[key][1] += amt
+    return out
+
+
+def _find_item(key: str, table: dict) -> str | None:
+    """정규화 품명 key 와 같은(또는 포함 관계인) 품명을 table 에서 찾는다."""
+    if key in table:
+        return key
+    for k in table:
+        if _items_match(key, k):
+            return k
+    return None
+
+
+def _doc06_apply_rules(data: dict, project_info: dict | None = None) -> list[dict]:
     """추출된 구조화 데이터에 검증 룰 적용 → 서류별 통합 결과 카드 반환.
 
-    카드 구조 (최대 6개 + 누락 카드):
-      · (미첨부) X         — 필수 유형 중 식별 안 된 서류
-      1) 산업안전보건관리비 사용내역서  — 기준=합계 + 안전관리자 날인 + 현장소장 날인
-      2) 항목별 사용내역                — 사용내역서와 7개 항목 금액 비교
-      3) 사진대지                       — 공사명 + 품목 매칭
-      4) 세금계산서                     — 보호구 품목과 매핑
-      5) 거래명세서                     — 세금계산서와 매칭
-      6) 지급대장                       — 수량 매칭
-
-    각 카드: 모든 sub-check OK → OK / 하나라도 NG → NG (비고에 어디가 어긋났는지)
-    "파일 1" 같은 식별 요약 카드는 결과에서 제외 (내부 디버그 정보).
+    카드: (미첨부) X / 1) 사용내역서 / 2) 항목별 사용내역 / 3) 사진대지 /
+          4) 세금계산서 / 5) 거래명세서 / 6) 지급대장
+    금액은 모두 공급가액(부가세 제외) 기준.
+    날짜: 구매·사용·지급일은 서로 달라도 되지만 준공일 이후는 NG.
     """
+    info = project_info or {}
+    order = info.get("order") if isinstance(info.get("order"), dict) else {}
+    done_date = _parse_date(info.get("date"))
+    year = done_date.year if done_date else None
     results: list[dict] = []
-
-    # 조건부 SKIP: 비용 사용 없음
-    if not data.get("비용_사용", True):
-        results.append(make_result(
-            "비용 사용 없음", "OK", "사용내역서 합계 0원", "증빙 서류 불필요"
-        ))
-        return results
 
     사용내역서 = data.get("사용내역서") or None
     항목별 = data.get("항목별_사용내역") or None
@@ -546,270 +615,248 @@ def _doc06_apply_rules(data: dict) -> list[dict]:
     지급대장 = data.get("지급대장") or []
     식별_요약 = data.get("식별_요약") or []
 
-    # ── 누락 유형 (필수 유형 중 식별 안 된 것) ────────────────────
-    # 식별 요약 자체는 결과 카드에 포함 X (파일 1, 파일 2 같은 표현 제거)
-    found_types = {entry.get("유형") for entry in 식별_요약 if entry.get("유형") in _DOC06_REQUIRED_TYPES}
-    for req in _DOC06_REQUIRED_TYPES:
-        if req not in found_types:
-            results.append(make_result(
-                f"(미첨부) {req}", "NG", "",
-                f"'{req}' 유형 파일이 식별되지 않음"
-            ))
+    합계 = _to_int(사용내역서.get("합계금액")) if 사용내역서 else None
+    if 합계 is None and 사용내역서:
+        금액들 = [_to_int(x) or 0 for x in (사용내역서.get("항목금액") or [])]
+        합계 = sum(금액들) if 금액들 else None
+    전액_미사용 = (합계 == 0)
 
-    # ── 카드 1: 산업안전보건관리비 사용내역서 ─────────────────────
-    # 룰 1-가 (기준=합계) + 1-나 (안전관리자 날인) + 1-다 (현장소장 날인) 통합
+    # ── 누락 유형 ─────────────────────────────────────────────
+    # 전액 미사용이면 사용내역서 한 장만 있으면 된다.
+    found_types = {e.get("유형") for e in 식별_요약 if e.get("유형") in _DOC06_REQUIRED_TYPES}
     if 사용내역서:
-        sub_results: list[str] = []
-        ng_reasons: list[str] = []
+        found_types.add("산업안전보건관리비 사용내역서")
+    required = (["산업안전보건관리비 사용내역서"] if 전액_미사용 else _DOC06_REQUIRED_TYPES)
+    for req in required:
+        if req not in found_types:
+            results.append(make_result(f"(미첨부) {req}", "NG", "",
+                                       f"'{req}' 유형 파일이 식별되지 않음"))
 
-        # 기준 vs 합계
-        a = 사용내역서.get("기준금액")
-        b = 사용내역서.get("합계금액")
-        if a is None or b is None:
-            sub_results.append("기준/합계 추출 실패")
-            ng_reasons.append("기준금액 또는 합계금액 추출 실패")
-        elif a == b:
-            sub_results.append(f"기준 {_won(a)} = 합계 {_won(b)}")
+    # 구매일(세금계산서·거래명세서) — 작성일 검사·준공일 검사 공용
+    buy_dates = [d for d in (_parse_date(t.get("작성일자"), year) for t in 세금계산서들) if d]
+    buy_dates += [d for d in (_parse_date(t.get("일자"), year) for t in 거래명세서들) if d]
+    last_buy = max(buy_dates) if buy_dates else None
+
+    # ── 카드 1: 사용내역서 ─────────────────────────────────────
+    if 사용내역서:
+        subs: list[str] = []
+        ngs: list[str] = []
+        warns: list[str] = []
+
+        # (1) 현행 양식 — 9개 항목(8·9번 포함) + 합계금액 행 + 작성자·확인자 란
+        names = [str(x or "") for x in (사용내역서.get("항목명") or [])]
+        joined = "".join("".join(names).split())
+        lacks = []
+        if len(names) < 9:
+            lacks.append(f"항목 {len(names)}개(현행 9개)")
+        if "본사전담조직" not in joined:
+            lacks.append("8. 본사 전담조직 근로자 임금 등 없음")
+        if "위험성평가" not in joined:
+            lacks.append("9. 위험성평가 등에 따른 소요비용 없음")
+        if not 사용내역서.get("합계금액_행"):
+            lacks.append("합계금액 행 없음")
+        if not 사용내역서.get("작성자_확인자_란"):
+            lacks.append("작성자·확인자 란 없음")
+        if lacks:
+            ngs.insert(0, _DOC06_FORM_GUIDE + " (" + ", ".join(lacks) + ")")
+            subs.append("양식 ✗")
         else:
-            sub_results.append(f"기준 {_won(a)} ≠ 합계 {_won(b)}")
-            ng_reasons.append(f"기준 vs 합계 불일치 (기준 {_won(a)} vs 합계 {_won(b)})")
+            subs.append("현행 양식 ✓")
 
-        # 안전관리자 날인
-        if 사용내역서.get("안전관리자_날인"):
-            sub_results.append("안전관리자 날인 ✓")
+        # (2) 계상액 = 발주서 산안비
+        계상 = _to_int(사용내역서.get("계상액"))
+        발주_계상 = order.get("safety_fee") if isinstance(order.get("safety_fee"), int) else None
+        if 발주_계상 is None:
+            warns.append("발주서 미첨부 — 계상액 대조 못 함")
+            subs.append(f"계상 {_won(계상)}")
+        elif 계상 is None:
+            ngs.append("사용내역서의 계상된 산업안전보건관리비를 읽지 못함")
+        elif 계상 != 발주_계상:
+            ngs.append(f"계상액 불일치: 사용내역서 {_won(계상)} ≠ 발주서 {_won(발주_계상)} "
+                       f"(차이 {_won(abs(계상 - 발주_계상))})")
+            subs.append(f"계상 {_won(계상)} ✗")
         else:
-            sub_results.append("안전관리자 날인 ✗")
-            ng_reasons.append("안전관리자 날인 없음")
+            subs.append(f"계상 {_won(계상)} = 발주서 ✓")
 
-        # 현장소장 날인
-        if 사용내역서.get("현장소장_날인"):
-            sub_results.append("현장소장 날인 ✓")
+        # (3) 합계금액 = 준공정보 산안비 입력칸 (빈칸 = 0원)
+        raw_in = (info.get("safety_fee") or "").strip()
+        입력 = _to_int(raw_in) if raw_in else 0
+        if 합계 is None:
+            ngs.append("사용내역서 합계금액을 읽지 못함")
+        elif 입력 != 합계:
+            칸 = f"{_won(입력)}" + ("(빈칸 → 0원 처리)" if not raw_in else "")
+            ngs.append(f"산안비 금액 불일치: 준공정보 입력칸 {칸} ≠ 사용내역서 합계금액 {_won(합계)} "
+                       f"(차이 {_won(abs(입력 - 합계))}) — 입력칸 또는 사용내역서를 확인하세요")
+            subs.append(f"합계 {_won(합계)} ✗")
         else:
-            sub_results.append("현장소장 날인 ✗")
-            ng_reasons.append("현장소장 날인 없음")
+            subs.append(f"합계 {_won(합계)} = 입력칸 ✓")
 
-        if not ng_reasons:
-            results.append(make_result(
-                "산업안전보건관리비 사용내역서", "OK",
-                " / ".join(sub_results), "모든 항목 일치"
-            ))
-        else:
-            results.append(make_result(
-                "산업안전보건관리비 사용내역서", "NG",
-                " / ".join(sub_results), " · ".join(ng_reasons)
-            ))
-    else:
-        results.append(make_result(
-            "산업안전보건관리비 사용내역서", "SKIP", "", "사용내역서 미첨부"
-        ))
-
-    # ── 카드 2: 항목별 사용내역 (룰 2-가) ────────────────────────
-    if 항목별 and 사용내역서:
-        a_amounts = 사용내역서.get("항목금액") or []
-        b_amounts = 항목별.get("항목소계") or []
-        if len(a_amounts) == 7 and len(b_amounts) == 7:
-            mismatches = []
-            for i in range(7):
-                if a_amounts[i] != b_amounts[i]:
-                    mismatches.append(
-                        f"항목 {i+1} (사용내역서 {_won(a_amounts[i])} vs 항목별 {_won(b_amounts[i])})"
-                    )
-            if not mismatches:
-                results.append(make_result(
-                    "항목별 사용내역", "OK",
-                    "전 7개 항목 사용내역서와 일치", "모든 항목 일치"
-                ))
+        # (4) 작성자·확인자 서명 (란 자체가 없으면 위 양식 NG 로 안내되므로 생략)
+        for who, key in ((("작성자", "작성자_서명"), ("확인자", "확인자_서명"))
+                         if 사용내역서.get("작성자_확인자_란") else ()):
+            if 사용내역서.get(key):
+                subs.append(f"{who} 서명 ✓")
             else:
-                results.append(make_result(
-                    "항목별 사용내역", "NG",
-                    f"{len(mismatches)}개 항목 불일치",
-                    " · ".join(mismatches)
-                ))
-        else:
-            results.append(make_result(
-                "항목별 사용내역", "SKIP", "",
-                f"항목 금액 추출 부족 (사용내역서 {len(a_amounts)}개 / 항목별 {len(b_amounts)}개)"
-            ))
-    elif 항목별 and not 사용내역서:
-        results.append(make_result(
-            "항목별 사용내역", "SKIP", "",
-            "사용내역서 미첨부 (비교 대상 부족)"
-        ))
-    else:
-        results.append(make_result(
-            "항목별 사용내역", "SKIP", "", "항목별 사용내역 미첨부"
-        ))
+                subs.append(f"{who} 서명 ✗")
+                ngs.append(f"{who} 서명(또는 인) 없음")
 
-    # ── 카드 3: 사진대지 (룰 3-가) ───────────────────────────────
+        # (5) 작성일 ≥ 최종 구입일
+        작성일 = _parse_date(사용내역서.get("작성일"), year)
+        if 작성일 and last_buy and 작성일 < last_buy:
+            ngs.append(f"작성일 {_fmt_date(작성일)}이 최종 구입일 {_fmt_date(last_buy)}보다 앞섬")
+        elif not 작성일 and not 전액_미사용:
+            warns.append("작성일 확인 불가")
+
+        # (6) 공사명 ≈ 발주서 공사명
+        doc_name = (사용내역서.get("공사명") or "").strip()
+        ord_name = (order.get("project_name") or info.get("name") or "").strip()
+        ok, why = _site_match(doc_name, ord_name)
+        if not ok:
+            ngs.append(f"공사명 불일치: 사용내역서 '{doc_name}' vs 발주서 '{ord_name}' ({why})")
+
+        status = "NG" if ngs else ("WARN" if warns else "OK")
+        note = " · ".join(ngs + warns) if (ngs or warns) else "모든 항목 일치"
+        if 전액_미사용 and not ngs:
+            note = "전액 미사용 (인정금액 0원) — " + note
+        results.append(make_result("산업안전보건관리비 사용내역서", status, " / ".join(subs), note))
+    else:
+        results.append(make_result("산업안전보건관리비 사용내역서", "NG", "", "사용내역서 미첨부"))
+
+    if 전액_미사용:
+        return results   # 나머지 증빙 불필요
+
+    # ── 카드 2: 항목별 사용내역 ───────────────────────────────
+    #   제목 '계획' NG / 합계 = 사용내역서 합계 / 품목별 금액 = 세금계산서 공급가액 / 사용일 ≤ 준공일
+    if 항목별:
+        ngs = []
+        subs = []
+        제목 = (항목별.get("제목") or "").strip()
+        if "계획" in 제목:
+            ngs.append(f"제목 '{제목}' — 사용계획이 아닌 '항목별 사용내역'으로 작성하세요")
+        rows = 항목별.get("품목") or []
+        h_total = _to_int(항목별.get("합계"))
+        if h_total is None:
+            h_total = sum(_to_int(r.get("금액")) or 0 for r in rows)
+        if 합계 is not None and h_total != 합계:
+            ngs.append(f"합계 불일치: 항목별 {_won(h_total)} ≠ 사용내역서 합계금액 {_won(합계)}")
+        else:
+            subs.append(f"합계 {_won(h_total)} ✓")
+
+        use_by = _sum_by_item(rows, "품명", "금액")
+        tax_by = _sum_by_item(세금계산서들, "품목", "공급가액")
+        for key, (name, amt) in use_by.items():
+            tk = _find_item(key, tax_by)
+            if tk is None:
+                ngs.append(f"'{name}' {_won(amt)} — 세금계산서 없음")
+            elif tax_by[tk][1] != amt:
+                ngs.append(f"'{name}' 금액 불일치: 항목별 {_won(amt)} ≠ 세금계산서 공급가액 {_won(tax_by[tk][1])}")
+            else:
+                subs.append(f"{name} {_won(amt)} = 세금계산서 ✓")
+        for tk, (name, amt) in tax_by.items():
+            if _find_item(tk, use_by) is None:
+                ngs.append(f"세금계산서의 '{name}' {_won(amt)}이 항목별 사용내역에 없음")
+
+        if done_date:
+            for r in rows:
+                d = _parse_date(r.get("사용일자"), year)
+                if d and d > done_date:
+                    ngs.append(f"'{r.get('품명')}' 사용일 {_fmt_date(d)}이 준공일 {_fmt_date(done_date)} 이후")
+
+        results.append(make_result("항목별 사용내역", "NG" if ngs else "OK",
+                                   " / ".join(subs) or f"{len(rows)}건",
+                                   " · ".join(ngs) if ngs else "합계·품목별 금액 모두 일치"))
+    else:
+        results.append(make_result("항목별 사용내역", "SKIP", "", "항목별 사용내역 미첨부"))
+
+    # ── 카드 3: 사진대지 — 공사명(사용내역서·발주서와 느슨 비교) + 품목 ──────
     if 사진대지:
         ph_name = (사진대지.get("공사명_표기") or "").strip()
-        ref_name = (사용내역서.get("공사명") if 사용내역서 else "") or ""
-        ref_name = ref_name.strip()
-        name_match, name_match_reason = _name_loose_match(ph_name, ref_name)
+        refs = [("사용내역서", (사용내역서 or {}).get("공사명") or ""),
+                ("발주서", order.get("project_name") or info.get("name") or "")]
+        reasons = []
+        for label, ref in refs:
+            ok, why = _site_match(ph_name, ref)
+            if not ok:
+                reasons.append(f"공사명 불일치: 사진대지 '{ph_name}' vs {label} '{ref.strip()}' ({why})")
         ph_items = [s.strip() for s in (사진대지.get("품목_표기") or []) if s and s.strip()]
-        보호구_품명들 = [
-            (item.get("품명") or "").strip()
-            for item in (항목별.get("보호구_품목") if 항목별 else []) or []
-        ]
-        item_match = True if not ph_items else any(
-            any((ph in pn) or (pn in ph) for pn in 보호구_품명들 if pn)
-            for ph in ph_items
-        )
-        ph_items_str = ", ".join(ph_items) if ph_items else "(없음)"
-        ext_summary = f"공사명 '{ph_name}' / 품목 {ph_items_str}"
-
-        if name_match and item_match:
-            note_parts = []
-            if name_match_reason and name_match_reason != "완전 일치":
-                note_parts.append(
-                    f"공사명 {name_match_reason} (사진 '{ph_name}' vs 사용내역서 '{ref_name}')"
-                )
-            else:
-                note_parts.append("공사명 일치")
-            note_parts.append("품목 일치")
-            results.append(make_result(
-                "사진대지", "OK", ext_summary, " · ".join(note_parts)
-            ))
-        else:
-            reasons = []
-            if not name_match:
-                reasons.append(f"공사명 불일치 (사진 '{ph_name}' vs 사용내역서 '{ref_name}')")
-            if not item_match:
-                reasons.append(f"품목 매칭 실패 (사진 {ph_items} / 보호구 {보호구_품명들})")
-            results.append(make_result(
-                "사진대지", "NG", ext_summary, " · ".join(reasons)
-            ))
+        used_names = [v[0] for v in _sum_by_item((항목별 or {}).get("품목") or [], "품명", "금액").values()]
+        if ph_items and used_names and not any(_items_match(p, u) for p in ph_items for u in used_names):
+            reasons.append(f"품목 매칭 실패 (사진 {ph_items} / 항목별 {used_names})")
+        ext = f"공사명 '{ph_name}' / 품목 {', '.join(ph_items) if ph_items else '(없음)'}"
+        results.append(make_result("사진대지", "NG" if reasons else "OK", ext,
+                                   " · ".join(reasons) if reasons else "공사명·품목 일치"))
     else:
-        results.append(make_result(
-            "사진대지", "SKIP", "", "사진대지 미첨부"
-        ))
+        results.append(make_result("사진대지", "SKIP", "", "사진대지 미첨부"))
 
-    # ── 카드 4: 세금계산서 (룰 4-가, 보호구 품목 매핑) ──────────
+    # ── 카드 4: 세금계산서 — 준공일 이후 구매 NG (품목·금액 대조는 카드 2) ──
     if 세금계산서들:
-        if 항목별:
-            보호구 = 항목별.get("보호구_품목") or []
-            보호구_set = {(item.get("품명") or "").strip() for item in 보호구}
-            mismatches = []
-            for tx in 세금계산서들:
-                tx_품목 = (tx.get("품목") or "").strip()
-                matched = any(
-                    tx_품목 == pn or tx_품목 in pn or pn in tx_품목
-                    for pn in 보호구_set if pn
-                )
-                if not matched:
-                    mismatches.append(
-                        f"'{tx_품목}' (일자 {tx.get('일자', '?')}, {_won(tx.get('공급가액'))})"
-                    )
-            if not mismatches:
-                results.append(make_result(
-                    "세금계산서", "OK",
-                    f"{len(세금계산서들)}건 — 항목별 보호구와 모두 매핑 OK",
-                    "전 건 매핑 완료"
-                ))
-            else:
-                results.append(make_result(
-                    "세금계산서", "NG",
-                    f"{len(세금계산서들)}건 중 {len(mismatches)}건 매핑 실패",
-                    " · ".join(mismatches)
-                ))
-        else:
-            results.append(make_result(
-                "세금계산서", "SKIP", f"{len(세금계산서들)}건 첨부",
-                "항목별 사용내역 미첨부 (매핑 대상 부족)"
-            ))
+        ngs = []
+        for t in 세금계산서들:
+            d = _parse_date(t.get("작성일자"), year)
+            if done_date and d and d > done_date:
+                ngs.append(f"'{t.get('품목')}' 작성일 {_fmt_date(d)}이 준공일 {_fmt_date(done_date)} 이후")
+        total = sum(_to_int(t.get("공급가액")) or 0 for t in 세금계산서들)
+        results.append(make_result("세금계산서", "NG" if ngs else "OK",
+                                   f"{len(세금계산서들)}건 / 공급가액 합계 {_won(total)}",
+                                   " · ".join(ngs) if ngs else "구매일 준공일 이내"))
     else:
-        results.append(make_result(
-            "세금계산서", "SKIP", "", "세금계산서 미첨부"
-        ))
+        results.append(make_result("세금계산서", "SKIP", "", "세금계산서 미첨부 (사용한 만큼 증빙 필요 — 항목별 사용내역 카드 참조)"))
 
-    # ── 카드 5: 거래명세서 (룰 5-가, 세금계산서와 매칭) ─────────
-    # 매칭 규칙: 금액 정확 일치 + 일자 형식 정규화 + 품목 정규화/포함 매칭
+    # ── 카드 5: 거래명세서 — 세금계산서와 일치(기존) + 준공일 이후 NG ──
     if 거래명세서들:
-        if 세금계산서들:
-            mismatches = []
-            for tm in 거래명세서들:
-                tm_일자 = _normalize_date_for_match(tm.get("일자"))
-                tm_금액 = tm.get("공급가액")
-                tm_품목 = tm.get("품목") or ""
-                found_pair = any(
-                    _normalize_date_for_match(sx.get("일자")) == tm_일자
-                    and sx.get("공급가액") == tm_금액
-                    and _items_match(tm_품목, sx.get("품목") or "")
-                    for sx in 세금계산서들
-                )
-                if not found_pair:
-                    mismatches.append(
-                        f"'{tm_품목.strip()}' (일자 {(tm.get('일자') or '').strip()}, "
-                        f"{_won(tm_금액)}) — 세금계산서와 매칭 X"
-                    )
-            if not mismatches:
-                results.append(make_result(
-                    "거래명세서", "OK",
-                    f"{len(거래명세서들)}건 — 세금계산서와 모두 일치",
-                    "전 건 매칭 완료"
-                ))
-            else:
-                results.append(make_result(
-                    "거래명세서", "NG",
-                    f"{len(거래명세서들)}건 중 {len(mismatches)}건 매칭 실패",
-                    " · ".join(mismatches)
-                ))
-        else:
-            results.append(make_result(
-                "거래명세서", "SKIP", f"{len(거래명세서들)}건 첨부",
-                "세금계산서 미첨부 (매칭 대상 부족)"
-            ))
+        ngs = []
+        for tm in 거래명세서들:
+            tm_d = _normalize_date_for_match(tm.get("일자"))
+            tm_amt = _to_int(tm.get("공급가액"))
+            tm_item = tm.get("품목") or ""
+            if 세금계산서들 and not any(
+                    _normalize_date_for_match(sx.get("작성일자")) == tm_d
+                    and _to_int(sx.get("공급가액")) == tm_amt
+                    and _items_match(tm_item, sx.get("품목") or "")
+                    for sx in 세금계산서들):
+                ngs.append(f"'{tm_item.strip()}' ({(tm.get('일자') or '').strip()}, {_won(tm_amt)}) — 세금계산서와 매칭 X")
+            d = _parse_date(tm.get("일자"), year)
+            if done_date and d and d > done_date:
+                ngs.append(f"'{tm_item.strip()}' 일자 {_fmt_date(d)}이 준공일 {_fmt_date(done_date)} 이후")
+        results.append(make_result("거래명세서", "NG" if ngs else "OK",
+                                   f"{len(거래명세서들)}건",
+                                   " · ".join(ngs) if ngs else "세금계산서와 일치"))
     else:
-        results.append(make_result(
-            "거래명세서", "SKIP", "", "거래명세서 미첨부"
-        ))
+        results.append(make_result("거래명세서", "SKIP", "", "거래명세서 미첨부"))
 
-    # ── 카드 6: 지급대장 (룰 6-가, 수량 매칭) ───────────────────
-    if 항목별:
-        보호구 = 항목별.get("보호구_품목") or []
-        if not 보호구:
-            results.append(make_result(
-                "지급대장", "SKIP", "",
-                "항목별 사용내역에 개인보호구 구입비 없음 (지급대장 검증 불필요)"
-            ))
-        elif not 지급대장:
-            results.append(make_result(
-                "지급대장", "NG", "",
-                "개인보호구 구입비 있는데 지급대장 미첨부"
-            ))
-        else:
-            ledger_by_name = {(item.get("품명") or "").strip(): item.get("수량") for item in 지급대장}
-            mismatches = []
-            ok_pairs = []
-            for item in 보호구:
-                품명 = (item.get("품명") or "").strip()
-                use_qty = item.get("수량")
-                pay_qty = None
-                for pn, pq in ledger_by_name.items():
-                    if pn == 품명 or pn in 품명 or 품명 in pn:
-                        pay_qty = pq
-                        break
-                if pay_qty is None:
-                    mismatches.append(f"{품명} 사용내역 {use_qty}개 vs 지급대장 (해당 품명 없음)")
-                elif use_qty == pay_qty:
-                    ok_pairs.append(f"{품명} {use_qty}/{pay_qty}")
-                else:
-                    mismatches.append(f"{품명} 사용내역 {use_qty}개 vs 지급대장 {pay_qty}개")
-            if not mismatches:
-                results.append(make_result(
-                    "지급대장", "OK",
-                    ", ".join(ok_pairs), "전 품목 수량 일치"
-                ))
-            else:
-                results.append(make_result(
-                    "지급대장", "NG",
-                    f"{len(mismatches)}개 품목 불일치",
-                    " · ".join(mismatches)
-                ))
+    # ── 카드 6: 지급대장 — 수량 일치(기존) + 지급일 준공일 이후 NG ──
+    # 지급 대상은 '3. 보호구 등' 항목의 품목만 (소화기 등 시설물은 지급대장 대상 아님)
+    qty_rows = [r for r in ((항목별 or {}).get("품목") or [])
+                if _to_int(r.get("수량")) and _to_int(r.get("항목번호")) == 3]
+    if not qty_rows:
+        results.append(make_result("지급대장", "SKIP", "", "항목별 사용내역에 보호구 품목 없음"))
+    elif not 지급대장:
+        results.append(make_result("지급대장", "NG", "", "보호구 등 구입했는데 지급대장 미첨부"))
     else:
-        results.append(make_result(
-            "지급대장", "SKIP", "", "항목별 사용내역 미첨부 (수량 매칭 대상 부족)"
-        ))
+        use_qty: dict = {}
+        for r in qty_rows:
+            k = _normalize_item_for_match(r.get("품명") or "")
+            use_qty.setdefault(k, [(r.get("품명") or "").strip(), 0])
+            use_qty[k][1] += _to_int(r.get("수량")) or 0
+        ledger = {_normalize_item_for_match(x.get("품명") or ""): x for x in 지급대장}
+        ngs, oks = [], []
+        for k, (name, q) in use_qty.items():
+            lk = _find_item(k, ledger)
+            pq = _to_int(ledger[lk].get("수량")) if lk else None
+            if pq is None:
+                ngs.append(f"{name} 사용내역 {q}개 vs 지급대장 (해당 품명 없음)")
+            elif pq != q:
+                ngs.append(f"{name} 사용내역 {q}개 vs 지급대장 {pq}개")
+            else:
+                oks.append(f"{name} {q}/{pq}")
+        if done_date:
+            for x in 지급대장:
+                for ds in x.get("지급일자") or []:
+                    d = _parse_date(ds, year)
+                    if d and d > done_date:
+                        ngs.append(f"{x.get('품명')} 지급일 {_fmt_date(d)}이 준공일 {_fmt_date(done_date)} 이후")
+        results.append(make_result("지급대장", "NG" if ngs else "OK", ", ".join(oks),
+                                   " · ".join(ngs) if ngs else "전 품목 수량 일치"))
 
     return results
 

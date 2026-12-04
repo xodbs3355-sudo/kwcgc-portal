@@ -686,6 +686,24 @@ button { font-family: inherit; cursor: pointer; }
 
 .doc-table .col-no    { width: 4%; }
 .doc-table .col-name  { width: 18%; }
+/* 산안비 사용내역서 양식 내려받기 — 서류명 오른쪽 작은 버튼 */
+.form-dl-btn {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 6px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.5;
+    color: #5e6ad2;
+    background: #eef0fb;
+    border: 1px solid #c9cdf2;
+    border-radius: 4px;
+    text-decoration: none;
+    white-space: nowrap;
+    vertical-align: 1px;
+}
+.form-dl-btn:hover { background: #dfe3fa; }
+.doc-table td.col-name:has(.form-dl-btn) { white-space: nowrap; }
 .doc-table .col-skip  { width: 7%; }
 .doc-table .col-upload{ width: 10%; }
 .doc-table .col-hint  { width: 61%; }
