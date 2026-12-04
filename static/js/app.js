@@ -153,35 +153,79 @@ document.querySelectorAll('.file-input').forEach(input => {
 });
 
 // ── 파일 업로드 (AJAX) ───────────────────────────────────────────
-document.querySelectorAll('.file-input').forEach((input) => {
-  input.addEventListener('change', async (e) => {
-    const docId = input.dataset.docId;
-    const files = input.files;
-    if (!files || files.length === 0) return;
+// Upload 버튼·드래그앤드롭 공용 — 서류 행(docId)에 파일 첨부
+async function uploadDocFiles(docId, files) {
+  if (!files || files.length === 0) return;
 
-    // 업로드 중 placeholder 칩 표시
-    const pendingNames = Array.from(files).map(f => f.name);
-    addPendingChips(docId, pendingNames);
+  // 업로드 중 placeholder 칩 표시
+  const pendingNames = Array.from(files).map(f => f.name);
+  addPendingChips(docId, pendingNames);
 
-    const fd = new FormData();
-    for (const f of files) fd.append('files', f);
+  const fd = new FormData();
+  for (const f of files) fd.append('files', f);
 
-    try {
-      const res = await fetch(`/upload/${docId}`, { method: 'POST', body: fd });
-      const data = await res.json();
-      if (data.ok) {
-        renderChips(docId, data.files);
-      } else {
-        alert('업로드 실패: ' + (data.error || '알 수 없는 오류'));
-        removePendingChips(docId);
-      }
-    } catch (err) {
-      alert('네트워크 오류: ' + err.message);
+  try {
+    const res = await fetch(`/upload/${docId}`, { method: 'POST', body: fd });
+    const data = await res.json();
+    if (data.ok) {
+      renderChips(docId, data.files);
+    } else {
+      alert('업로드 실패: ' + (data.error || '알 수 없는 오류'));
       removePendingChips(docId);
     }
+  } catch (err) {
+    alert('네트워크 오류: ' + err.message);
+    removePendingChips(docId);
+  }
+}
+
+document.querySelectorAll('.file-input').forEach((input) => {
+  input.addEventListener('change', async () => {
+    const files = Array.from(input.files || []);
     input.value = '';
+    await uploadDocFiles(input.dataset.docId, files);
   });
 });
+
+// ── 서류 행 드래그앤드롭 (발주서 칸과 같은 방식) ─────────────────
+const DOC_FILE_EXT = /\.(pdf|jpe?g|png)$/i;
+function isFileDrag(e) {
+  return e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+}
+document.querySelectorAll('.doc-table tbody tr[data-doc-id]').forEach((row) => {
+  let depth = 0;   // 자식 칸 위를 지날 때 깜빡임 방지
+  row.addEventListener('dragenter', (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault(); depth++; row.classList.add('is-dragover');
+  });
+  row.addEventListener('dragover', (e) => { if (isFileDrag(e)) e.preventDefault(); });
+  row.addEventListener('dragleave', () => {
+    depth = Math.max(0, depth - 1);
+    if (depth === 0) row.classList.remove('is-dragover');
+  });
+  row.addEventListener('drop', (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault(); e.stopPropagation();
+    depth = 0; row.classList.remove('is-dragover');
+    if (row.classList.contains('is-skipped')) {
+      alert('해당없음으로 체크된 서류입니다. 첨부하려면 해당없음 체크를 해제하세요.');
+      return;
+    }
+    const all = Array.from(e.dataTransfer.files || []);
+    const ok = all.filter(f => DOC_FILE_EXT.test(f.name || ''));
+    const bad = all.filter(f => !DOC_FILE_EXT.test(f.name || ''));
+    if (bad.length) {
+      alert('첨부할 수 없는 형식이라 제외했습니다 (PDF·JPG·PNG만 가능):\n' + bad.map(f => f.name).join('\n'));
+    }
+    uploadDocFiles(row.dataset.docId, ok);
+  });
+});
+
+// 행·발주서 칸 바깥에 파일을 놓았을 때 브라우저가 파일을 열며 페이지를 떠나지 않도록 막음
+if (document.querySelector('.doc-table')) {
+  window.addEventListener('dragover', (e) => { if (isFileDrag(e)) e.preventDefault(); });
+  window.addEventListener('drop', (e) => { if (isFileDrag(e)) e.preventDefault(); });
+}
 
 // ── 파일 삭제 ─────────────────────────────────────────────────────
 document.querySelector('.doc-table').addEventListener('click', async (e) => {
