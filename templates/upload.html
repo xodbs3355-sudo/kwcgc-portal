@@ -169,7 +169,7 @@
         {% for doc in documents %}
         <tr data-doc-id="{{ doc.id }}" {% if skips.get(doc.id) %}class="is-skipped"{% endif %}>
           <td class="col-no"><span class="num-badge">{{ doc.num }}</span></td>
-          <td class="col-name">{{ doc.name }}</td>
+          <td class="col-name">{{ doc.name }}{% if doc.id == 'doc06' %}<a class="form-dl-btn" href="{{ url_for('static', filename='forms/safety_usage_form.hwp') }}" download="산업안전보건관리비 사용내역서(양식).hwp" title="산업안전보건관리비 사용내역서 현행 양식 내려받기">양식(HWP)</a>{% endif %}</td>
           <td class="col-skip">
             <input type="checkbox" class="skip-check" data-doc-id="{{ doc.id }}"
                    {% if skips.get(doc.id) %}checked{% endif %}>
