@@ -2017,6 +2017,18 @@ def _review_document_inner(doc_id: str, doc_name: str, files: list,
     if not files:
         return [make_result("서류 첨부 여부", "NG", "미첨부", "파일이 업로드되지 않음")]
 
+    # doc08 기타서류 — 무엇이 들어올지 몰라 내용은 자동 검토하지 않음 (AI 호출 없음).
+    # 첨부되면 WARN → 시공관리자가 직접 보고 '확인' 처리 → QR 페이지에 '확인 필요'로 남아
+    # 공사지원담당자가 별도 확인하는 구조
+    if doc_id == "doc08":
+        names = ", ".join(fn for fn, _b in files)
+        return [make_result(
+            "서류 첨부 여부", "WARN", f"{len(files)}개 파일: {names}"[:300],
+            "기타서류는 종류가 정해져 있지 않아 내용을 자동 검토하지 않습니다. "
+            "시공관리자가 첨부 내용을 직접 확인한 뒤 '시공관리자 확인'으로 처리하세요 "
+            "(공사지원담당자가 별도 확인)."
+        )]
+
     # attachment_only 서류 — AI 호출 생략, 첨부만 확인
     if _is_attachment_only(doc_id):
         return [make_result(
