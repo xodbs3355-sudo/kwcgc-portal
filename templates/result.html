@@ -169,6 +169,83 @@ document.querySelectorAll('.preview-tab').forEach((tab) => {
   });
 });
 
+// ── 검토자 수동 OK 처리 — 화면 제자리 갱신 ─────────────────────────
+const VERDICT_ICON_PASS = '<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="11" fill="#7fb795"/><path d="M7 12.5l3.5 3.5L17 9" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>';
+const VERDICT_ICON_FAIL = '<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="11" fill="#e0a85a"/><path d="M12 7v7" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/><circle cx="12" cy="17.5" r="1.3" fill="#fff"/></svg>';
+
+function applyOverrideInPlace(btn, override) {
+  const card = btn.closest('.checklist-card');
+  const orig = card.dataset.orig;
+  const now = override ? 'OK' : orig;
+  card.dataset.status = now;
+  card.className = card.className.replace(/status-card-\w+/, 'status-card-' + now.toLowerCase());
+  card.classList.toggle('status-card-overridden', override);
+  const badge = card.querySelector('.status-badge');
+  badge.className = 'status-badge status-' + now.toLowerCase();
+  badge.textContent = now;
+  const head = card.querySelector('.checklist-head');
+  let label = head.querySelector('.reviewer-confirmed-label');
+  if (override && !label) {
+    label = document.createElement('span');
+    label.className = 'reviewer-confirmed-label';
+    label.textContent = '시공관리자 확인 (원본 ' + orig + ')';
+    head.appendChild(label);
+  } else if (!override && label) {
+    label.remove();
+  }
+  btn.dataset.action = override ? 'cancel' : 'confirm';
+  btn.classList.toggle('btn-override-cancel', override);
+  btn.classList.toggle('btn-override-confirm', !override);
+  btn.textContent = override ? '시공관리자 확인 취소' : '✓ 시공관리자 확인(OK 처리)';
+  btn.disabled = false;
+  refreshDocBadge(card.closest('.doc-list-item'));
+  refreshSummary();
+}
+
+function docStatuses(item) {
+  return [...item.querySelectorAll('.checklist-card')].map(c => c.dataset.status);
+}
+
+function refreshDocBadge(item) {
+  if (!item) return;
+  const st = docStatuses(item);
+  const issues = st.filter(x => x === 'NG' || x === 'WARN').length;
+  const badge = item.querySelector('.doc-badge');
+  if (issues > 0) {
+    badge.className = 'doc-badge badge-issue';
+    badge.textContent = '보완 또는 확인 ' + issues;
+  } else if (st.length && st.every(x => x === 'SKIP')) {
+    badge.className = 'doc-badge badge-skip';
+    badge.textContent = '해당 없음';
+  } else {
+    badge.className = 'doc-badge badge-ok';
+    badge.textContent = '양호';
+  }
+}
+
+function refreshSummary() {
+  let ok = 0, issue = 0, skip = 0;
+  document.querySelectorAll('.doc-list-item').forEach(item => {
+    const st = docStatuses(item);
+    if (!st.length) return;
+    if (st.every(x => x === 'SKIP')) skip++;
+    else if (st.some(x => x === 'NG' || x === 'WARN')) issue++;
+    else ok++;
+  });
+  const set = (sel, v) => { const el = document.querySelector(sel); if (el) el.textContent = v; };
+  set('.result-num.num-ok', ok);
+  set('.result-num.num-ng', issue);
+  set('.result-num.num-skip', skip);
+  const vcard = document.querySelector('.card-verdict-pass, .card-verdict-fail');
+  if (vcard) {
+    const pass = issue === 0;
+    vcard.classList.toggle('card-verdict-pass', pass);
+    vcard.classList.toggle('card-verdict-fail', !pass);
+    vcard.querySelector('.verdict-icon').innerHTML = pass ? VERDICT_ICON_PASS : VERDICT_ICON_FAIL;
+    vcard.querySelector('.verdict-text').textContent = pass ? 'PASS' : 'DROP';
+  }
+}
+
 // ── 검토자 수동 OK 처리 토글 ─────────────────────────────────────
 document.querySelectorAll('.btn-override-toggle').forEach(btn => {
   btn.addEventListener('click', async () => {
@@ -186,7 +263,8 @@ document.querySelectorAll('.btn-override-toggle').forEach(btn => {
       });
       const data = await res.json();
       if (data.ok) {
-        window.location.reload();
+        // 새로고침 없이 이 카드만 갱신 → 스크롤 위치·펼친 서류 카드 유지
+        applyOverrideInPlace(btn, override);
       } else {
         alert(data.error || '처리 실패');
         btn.textContent = orig;
@@ -314,6 +392,81 @@ document.querySelectorAll('.btn-override-toggle').forEach(btn => {
     } catch (_) { /* 복원 실패 무시 */ }
   })();
 })();
+
+// ── 통합 PDF 출력 차단: 보완 또는 확인(NG·WARN) 항목이 남아 있으면 안내창 ──
+function issueDocs() {
+  const list = [];
+  document.querySelectorAll('.doc-list-item').forEach(item => {
+    const n = docStatuses(item).filter(x => x === 'NG' || x === 'WARN').length;
+    if (n > 0) {
+      list.push({
+        item: item, count: n,
+        num: (item.querySelector('.doc-list-num') || {}).textContent || '',
+        name: (item.querySelector('.doc-list-name') || {}).textContent || '',
+      });
+    }
+  });
+  return list;
+}
+
+function closeOutblock() {
+  const el = document.getElementById('outblock-modal');
+  if (el) el.remove();
+}
+
+function showOutblock(docs) {
+  closeOutblock();
+  const wrap = document.createElement('div');
+  wrap.id = 'outblock-modal';
+  wrap.className = 'outblock-dim';
+  const rows = docs.map((d, i) =>
+    `<button type="button" class="outblock-row" data-i="${i}">
+       <span><span class="outblock-num">${escapeText(d.num)}</span>${escapeText(d.name)}</span>
+       <span><span class="outblock-count">${d.count}건</span><span class="outblock-go">바로가기 ›</span></span>
+     </button>`).join('');
+  wrap.innerHTML =
+    `<div class="outblock-modal" role="dialog" aria-modal="true" aria-labelledby="outblock-title">
+       <div class="outblock-head"><span class="outblock-icon">!</span><h3 id="outblock-title">출력할 수 없습니다</h3></div>
+       <div class="outblock-msg">아래 서류에 <b>보완 또는 확인(NG·WARN)</b> 항목이 남아 있습니다.<br>
+         서류를 보완하거나, AI 판독 오류라면 <b>'시공관리자 확인'</b>으로 처리한 뒤 다시 출력하세요.</div>
+       <div class="outblock-list">${rows}</div>
+       <div class="outblock-tip">※ '바로가기'를 누르면 해당 서류의 확인 항목이 펼쳐집니다.</div>
+       <div class="outblock-foot"><button type="button" class="outblock-ok">확인</button></div>
+     </div>`;
+  document.body.appendChild(wrap);
+  wrap.addEventListener('click', (e) => { if (e.target === wrap) closeOutblock(); });
+  wrap.querySelector('.outblock-ok').addEventListener('click', closeOutblock);
+  wrap.querySelectorAll('.outblock-row').forEach(row => {
+    row.addEventListener('click', () => {
+      const d = docs[parseInt(row.dataset.i, 10)];
+      closeOutblock();
+      if (!d.item.classList.contains('active')) d.item.querySelector('.doc-list-head').click();
+      const first = d.item.querySelector('.checklist-card[data-status="NG"], .checklist-card[data-status="WARN"]');
+      (first || d.item).scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  });
+  wrap.querySelector('.outblock-ok').focus();
+}
+
+function escapeText(s) {
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeOutblock(); });
+
+document.querySelector('.card-pdf')?.addEventListener('click', (e) => {
+  const docs = issueDocs();
+  if (docs.length) { e.preventDefault(); showOutblock(docs); }
+});
+
+// 서버가 출력을 막고 돌려보낸 경우(?blocked=1) — 안내창 바로 표시
+if (new URLSearchParams(location.search).get('blocked') === '1') {
+  const docs = issueDocs();
+  if (docs.length) showOutblock(docs);
+  history.replaceState(null, '', location.pathname);
+}
 </script>
 
 <script>
@@ -472,7 +625,8 @@ document.querySelectorAll('.btn-override-toggle').forEach(btn => {
             </button>
             <div class="doc-list-body">
               {% for item in rows %}
-                <div class="checklist-card status-card-{{ item['결과']|lower }}{% if item.get('검토자_확인') %} status-card-overridden{% endif %}">
+                <div class="checklist-card status-card-{{ item['결과']|lower }}{% if item.get('검토자_확인') %} status-card-overridden{% endif %}"
+                     data-status="{{ item['결과'] }}" data-orig="{{ item.get('원본_결과') or item['결과'] }}">
                   <div class="checklist-head">
                     <span class="status-badge status-{{ item['결과']|lower }}">{{ item['결과'] }}</span>
                     <span class="checklist-title">{{ item['항목'] }}</span>

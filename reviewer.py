@@ -872,12 +872,13 @@ _AIRTIGHT_MIN_SEC = 4 * 60     # 기록지 시작~종료 최소 시험 시간 (4
 _EXTRACT_KEY = "_추출"   # 결과 카드에 잠시 붙여 두는 서류 간 대조용 값 (화면·저장 전 제거)
 
 
-def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> None:
+def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> dict:
     """모든 서류 검토가 끝난 뒤 서류끼리 값을 대조해 카드 추가 (all_results 를 직접 수정).
 
     · 기밀시험 시험일자 ↔ 작업일보 마지막 날 / 준공계 착공일자 ↔ 작업일보 첫날: 같은 날이어야 함
       → 다르면 양쪽 서류 모두 NG (서류끼리 안 맞으면 양쪽 NG 원칙)
     대조용 값(_추출)은 확인 후 모든 카드에서 제거한다.
+    반환: 서류별 대조용 값 {서류명: {...}} (예: 준공계 착공일자 → QR 공사정보 표시용)
     """
     extracted: dict[str, dict] = {}
     for name, cards in (all_results or {}).items():
@@ -968,6 +969,8 @@ def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> N
             all_results["준공계"].append(make_result(
                 "하도급 작업 날짜 대조", card["결과"], card["추출값"],
                 "하도급 공종별 작업내역서 작업 날짜 — " + card["비고"]))
+
+    return extracted
 
 
 def _review_doc02_combined(files: list, project_info: dict | None,

@@ -2729,6 +2729,10 @@ button { font-family: inherit; cursor: pointer; }
 .share-stat-ok .share-stat-num   { color: #2d7d52; }
 .share-stat-ng .share-stat-num   { color: #c0392b; }
 .share-stat-skip .share-stat-num { color: #6b6f7a; }
+.share-stat-check { background: #fff3e0; border-color: #f5b971; }
+.share-stat-check .share-stat-num { color: #e67700; }
+.share-stat-check .share-stat-label { color: #b35c00; font-weight: 700; }
+.share-stat-sub { font-size: 10px; color: #8a8e98; }
 .share-stat-pass {
     background: #e8f5ee;
     border-color: #b8dec7;
@@ -2795,6 +2799,7 @@ button { font-family: inherit; cursor: pointer; }
 .share-badge-ok    { background: #e8f5ee; color: #2d7d52; }
 .share-badge-issue { background: #fdecec; color: #c0392b; }
 .share-badge-skip  { background: #f0f0f3; color: #6b6f7a; }
+.share-badge-check { background: #ffe8cc; color: #c25e00; }
 .share-doc-body {
     display: flex;
     flex-direction: column;
@@ -2813,9 +2818,14 @@ button { font-family: inherit; cursor: pointer; }
 .share-row-warn { border-left-color: #d4a017; background: #fdf9ec; }
 .share-row-ok   { border-left-color: #2d7d52; }
 .share-row-skip { border-left-color: #c4c7cf; }
+.share-row-check { border-left-color: #e67700; background: #fff6ea; }
+.share-row-check-note { color: #c25e00; font-weight: 600; }
 .share-row-status {
     flex-shrink: 0;
     align-self: flex-start;
+    min-width: 56px;            /* OK·NG·WARN·SKIP·CHECK 가로 폭 통일 */
+    box-sizing: border-box;
+    text-align: center;
     padding: 2px 8px;
     border-radius: 4px;
     font-size: 11px;
@@ -2827,6 +2837,7 @@ button { font-family: inherit; cursor: pointer; }
 .share-row-status.status-warn { color: #d4a017; }
 .share-row-status.status-ok   { color: #2d7d52; }
 .share-row-status.status-skip { color: #6b6f7a; }
+.share-row-status.status-check { color: #e67700; }
 .share-row-content {
     flex: 1;
     font-size: 13px;
@@ -3014,4 +3025,45 @@ button { font-family: inherit; cursor: pointer; }
 .project-info-checkbox-wrap.is-empty {
     background-color: #fff8e1;
     border-color: #f1d08a;
+}
+
+/* ── 통합 PDF 출력 차단 안내창 ── */
+.outblock-dim {
+    position: fixed; inset: 0; z-index: 1000;
+    background: rgba(20, 24, 32, 0.45);
+    display: flex; align-items: center; justify-content: center;
+    padding: 16px;
+}
+.outblock-modal {
+    width: 460px; max-width: 100%; max-height: 90vh; overflow: auto;
+    background: #fff; border-radius: 12px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+}
+.outblock-head { padding: 18px 22px 10px; display: flex; gap: 10px; align-items: center; }
+.outblock-head h3 { margin: 0; font-size: 17px; color: #1a1a1a; }
+.outblock-icon {
+    width: 26px; height: 26px; border-radius: 50%;
+    background: #e0a85a; color: #fff; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center;
+}
+.outblock-msg { padding: 0 22px 12px; font-size: 13px; color: #555; line-height: 1.6; }
+.outblock-list { margin: 0 22px; border: 1px solid #eee; border-radius: 8px; overflow: hidden; }
+.outblock-row {
+    width: 100%; display: flex; justify-content: space-between; align-items: center;
+    padding: 10px 14px; border: none; border-bottom: 1px solid #f0f0f0;
+    background: #fff; font: inherit; font-size: 13.5px; text-align: left; cursor: pointer;
+}
+.outblock-row:last-child { border-bottom: none; }
+.outblock-row:hover { background: #f7f8fb; }
+.outblock-num { color: #888; margin-right: 6px; }
+.outblock-count {
+    font-size: 12px; padding: 2px 8px; border-radius: 10px;
+    background: #fdecd8; color: #b46a12; margin-right: 8px;
+}
+.outblock-go { color: #5b6ee1; font-size: 12.5px; white-space: nowrap; }
+.outblock-tip { padding: 10px 22px 4px; font-size: 12px; color: #888; }
+.outblock-foot { padding: 16px 22px; display: flex; justify-content: flex-end; }
+.outblock-ok {
+    background: #5b6ee1; color: #fff; border: none; border-radius: 6px;
+    padding: 8px 22px; font-size: 13.5px; cursor: pointer;
 }
