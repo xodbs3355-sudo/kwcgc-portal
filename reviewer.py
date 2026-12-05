@@ -409,7 +409,7 @@ def _normalize_text(s: str) -> str:
 
 # 서류 유형 식별 방식 적용 대상 (각 파일이 어떤 유형인지 AI가 식별 + 누락 집계)
 # doc06은 멀티파일 통합 호출 (_review_doc06_combined)로 별도 처리.
-_TYPE_ID_DOCS = {"doc05"}
+_TYPE_ID_DOCS: set[str] = set()   # doc05 는 _review_doc05_combined 로 이동 (파일별 유형 식별 방식은 현재 미사용)
 
 
 def _required_types_for(doc_id: str) -> list[str]:
@@ -476,6 +476,160 @@ def _review_doc06_combined(files: list, project_info: dict | None,
 
     # Step 2: Python에서 룰 적용 (발주서 계상액·준공일·산안비 입력칸 대조 포함)
     return _doc06_apply_rules(data, project_info)
+
+
+def _review_doc05_combined(files: list, project_info: dict | None,
+                            company: str | None = None) -> list[dict]:
+    """교육일지/작업일보/스케치도면 — 하이브리드 (AI: 유형 식별 + 작업일보 추출 / Python: 판정).
+    작업일보 값(융착·용접 개소, 자재, 인원 명단)은 서류 간 대조용으로 _추출 에 붙여 둔다."""
+    if config.USE_MOCK:
+        return MOCK_RESULT
+    if not files:
+        return [make_result("서류 첨부 여부", "NG", "미첨부", "파일이 업로드되지 않음")]
+    prompt = _build_prompt("doc05", "교육일지/작업일보/스케치도면", project_info)
+    file_parts = [{"mime_type": _get_mime(fn), "data": fb} for fn, fb in files]
+    try:
+        raw = _call_gemini_multifile(prompt, file_parts, company=company, doc_id="doc05")
+        data = _parse_json_object(raw)
+    except Exception as e:
+        return [make_result("AI 데이터 추출 오류", "WARN", "-", str(e)[:300])]
+    return _doc05_apply_rules(data)
+
+
+_NAME_ABBR_RE = re.compile(r"외\s*\d+|외\s*[0-9]*\s*(명|인)|등\s*\d+\s*(명|인)")
+
+
+def _split_names(text: str) -> list[str]:
+    """명단 칸 글자 → 이름 목록 (쉼표·가운뎃점·슬래시·공백 구분)."""
+    return [n for n in re.split(r"[,，·/\s]+", text or "") if n]
+
+
+def _count_pair(raw, diameter: str) -> tuple[int, int] | None:
+    """용접/융착 '금일' 칸 → (용접, 융착). 'a/b' 는 용접 a·융착 b,
+    숫자 하나면 관경 단위로 구분 (A = 강관 용접, 그 외(mm) = PE 융착)."""
+    t = "".join(str(raw if raw is not None else "").split())
+    if not t:
+        return None
+    m = re.fullmatch(r"(\d+)/(\d+)", t)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    if re.fullmatch(r"\d+", t):
+        n = int(t)
+        steel = bool(re.search(r"\d\s*A\b", str(diameter or ""), re.I))
+        return (n, 0) if steel else (0, n)
+    return None
+
+
+def _doc05_apply_rules(data: dict) -> list[dict]:
+    """6번 서류 판정 — 유형 카드(기존과 같은 모양) + 작업일보 카드 3개.
+    · 작업일보 인원 명단: '외N' 같은 이름 생략, 명단 비어 있음, 이름 수 < 금일 인원 → NG
+    · 작업일보 융착 개소 / 자재내역(배관 칸의 관 포함): 읽은 값 표시 (다음 단계 서류 간 대조의 기준값)
+    """
+    results: list[dict] = []
+    norm_to_canonical = {_normalize_text(t): t for t in _DOC05_REQUIRED_TYPES}
+    found: list[str] = []
+    for t in data.get("유형") or []:
+        c = norm_to_canonical.get(_normalize_text(str(t)))
+        if c and c not in found:
+            found.append(c)
+    for t in _DOC05_REQUIRED_TYPES:          # 기존과 같은 순서·모양
+        if t in found:
+            results.append(make_result(t, "OK", "", ""))
+    # "기타"(4가지 외 쪽, 예: 폭염 점검표)는 판정에 쓰지 않음 — 추가 서류가 섞여도 문제 아님
+    for t in _DOC05_REQUIRED_TYPES:
+        if t not in found:
+            results.append(make_result(f"(미첨부) {t}", "NG", "", f"'{t}' 유형 파일이 식별되지 않음"))
+
+    reports = [r for r in (data.get("작업일보") or []) if isinstance(r, dict)]
+    if not reports:
+        return results     # 작업일보 자체가 없으면 위 (미첨부) NG 로 갈음
+
+    # 1. 인원 명단
+    problems, names_all = [], []
+    for rep in reports:
+        day = rep.get("일자") or ""
+        for row in rep.get("인원") or []:
+            if not isinstance(row, dict):
+                continue
+            role = str(row.get("분야") or "?").strip()
+            text = str(row.get("명단") or "").strip()
+            try:
+                cnt = int(float(row.get("금일"))) if row.get("금일") is not None else 0
+            except (TypeError, ValueError):
+                cnt = 0
+            abbr = _NAME_ABBR_RE.search(text)
+            names = _split_names(text[:abbr.start()] if abbr else text)   # 생략 표기 앞의 이름만
+            where = f"{day + ' ' if day and len(reports) > 1 else ''}{role}"
+            if abbr:
+                problems.append(f"{where} '{text}' — 이름 생략 표기")
+            elif cnt > 0 and not names:
+                problems.append(f"{where} {cnt}명 — 명단 비어 있음")
+            elif cnt > len(names):
+                problems.append(f"{where} {cnt}명인데 이름 {len(names)}명")
+            for n in names:
+                if n not in names_all:
+                    names_all.append(n)
+    ext = ", ".join(names_all) or "-"
+    if problems:
+        results.append(make_result("작업일보 인원 명단", "NG", ext,
+                                   "명단에 투입인원 이름을 모두 적어야 함: " + " / ".join(problems)
+                                   + _AI_READ_NOTE_DOC))
+    else:
+        results.append(make_result("작업일보 인원 명단", "OK", ext, f"투입인원 {len(names_all)}명 이름 확인"))
+
+    # 2. 융착·용접 개소 (금일 합계)
+    weld = fuse = 0
+    read_ok = False
+    for rep in reports:
+        rows = [r for r in (rep.get("용접융착") or []) if isinstance(r, dict)]
+        day_w = day_f = 0
+        day_ok = False
+        for r in rows:
+            pair = _count_pair(r.get("금일"), r.get("관경"))
+            if pair:
+                day_w += pair[0]; day_f += pair[1]; day_ok = True
+        if not day_ok:   # 행을 못 읽으면 소계로 대신
+            pair = _count_pair(rep.get("용접융착_소계"), "")
+            if pair:
+                day_w, day_f, day_ok = pair[0], pair[1], True
+        weld += day_w; fuse += day_f; read_ok = read_ok or day_ok
+    if read_ok:
+        results.append(make_result("작업일보 융착 개소", "OK", f"융착 {fuse}개소 / 용접 {weld}개소",
+                                   "작업일보 '용접/융착 개소' 금일 합계 (융착 데이터 대조 기준)"))
+    else:
+        results.append(make_result("작업일보 융착 개소", "SKIP", "-", "용접/융착 개소 칸을 읽지 못함 — 직접 확인 필요"))
+
+    # 3. 자재내역 (배관 칸의 관 + 자재내역 칸)
+    mats: list[dict] = []
+    for rep in reports:
+        # 자재내역 칸에 같은 관경의 관(PIPE)이 이미 적혀 있으면 배관 칸 행은 중복이므로 제외
+        pipe_sizes = {d for m in (rep.get("자재") or []) if isinstance(m, dict)
+                      and re.search(r"PIPE|관", str(m.get("구분") or ""), re.I)
+                      for d in re.findall(r"\d+", str(m.get("구분") or ""))}
+        for r in rep.get("배관") or []:
+            size = "".join(re.findall(r"\d+", str((r or {}).get("관경") or ""))[:1]) if isinstance(r, dict) else ""
+            if size and size in pipe_sizes:
+                continue
+            if isinstance(r, dict) and str(r.get("관경") or "").strip() and r.get("금일") not in (None, 0, "", "0"):
+                mats.append({"구분": "배관 " + " ".join(str(r.get("관경")).split()), "금일": r.get("금일"), "단위": "M"})
+        for r in rep.get("자재") or []:
+            if isinstance(r, dict) and str(r.get("구분") or "").strip():
+                mats.append({"구분": str(r.get("구분")).strip(), "금일": r.get("금일"),
+                             "단위": str(r.get("단위") or "").strip()})
+    if mats:
+        desc = ", ".join(f"{m['구분']} {('%g' % m['금일']) if isinstance(m['금일'], (int, float)) else (m['금일'] or '')}{m['단위']}".strip()
+                         for m in mats)
+        results.append(make_result("작업일보 자재내역", "OK", desc[:300], "자재성적서 대조 기준"))
+    else:
+        results.append(make_result("작업일보 자재내역", "SKIP", "-", "자재내역 칸을 읽지 못함 — 직접 확인 필요"))
+
+    results[0][_EXTRACT_KEY] = {
+        "작업일보_융착": fuse if read_ok else None,
+        "작업일보_용접": weld if read_ok else None,
+        "작업일보_자재": mats,
+        "작업일보_인원": names_all,
+    }
+    return results
 
 
 _AIRTIGHT_MIN_KPA = 8.4        # 기준 시험압력 하한 (표 표기값이 이 이상이어야 함)
@@ -1466,6 +1620,10 @@ def _review_document_inner(doc_id: str, doc_name: str, files: list,
     # doc04 — 융착 데이터 하이브리드 (AI 추출 + Python 룰)
     if doc_id == "doc04":
         return _review_doc04_combined(files, project_info, company=company)
+
+    # doc05 — 유형 식별 + 작업일보 추출 하이브리드 (멀티파일 1회 호출)
+    if doc_id == "doc05":
+        return _review_doc05_combined(files, project_info, company=company)
 
     # doc06 — 6개 파일 멀티파일 통합 호출 (특수 처리)
     if doc_id == "doc06":
