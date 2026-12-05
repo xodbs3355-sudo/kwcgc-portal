@@ -704,6 +704,38 @@ def _calib_card(reports: list) -> tuple[dict, dict]:
                              "작업일 기준 유효 (압력계·전자융착기 1년, 버트융착기 2년)")
 
 
+def _daily_headcount(reports: list) -> dict:
+    """작업일보 날짜별 투입인원('인원현황' 금일 합계) {YYYY-MM-DD: 명}. 금일 칸을 하나도 못 읽은 날은 넣지 않음.
+    한 사람이 여러 칸(예: 융착사·용접사)에 적혔으면 1명으로 센다 — 같은 날 이미 나온 이름 수만큼 그 칸 금일에서 뺌.
+    '외3'처럼 줄여 쓴 부분은 이름을 몰라 숫자대로 센다."""
+    out: dict[str, int] = {}
+    for rep in reports:
+        d = _date_2or4(rep.get("일자"))
+        if not d:
+            continue
+        total, read = 0, False
+        seen: set[str] = set()
+        for row in rep.get("인원") or []:
+            if not isinstance(row, dict) or row.get("금일") is None:
+                continue
+            try:
+                cnt = int(float(row.get("금일")))
+            except (TypeError, ValueError):
+                log.warning("작업일보 %s 금일 인원 숫자 변환 실패: %r", d, row.get("금일"))
+                continue
+            text = str(row.get("명단") or "").strip()
+            abbr = _NAME_ABBR_RE.search(text)
+            names = _split_names(text[:abbr.start()] if abbr else text)
+            dup = sum(1 for n in names if n in seen)
+            if dup:
+                log.info("작업일보 %s 중복 이름 %d명 제외: %s", d, dup, text)
+            seen.update(names)
+            total += max(cnt - dup, 0); read = True
+        if read:
+            out[d.isoformat()] = out.get(d.isoformat(), 0) + total
+    return out
+
+
 def _doc05_apply_rules(data: dict, project_info: dict | None = None) -> list[dict]:
     """6번 서류 판정 — 유형 카드(기존과 같은 모양) + 작업일보 카드 3개.
     · 작업일보 인원 명단: '외N' 같은 이름 생략, 명단 비어 있음, 이름 수 < 금일 인원 → NG
@@ -825,6 +857,156 @@ def _doc05_apply_rules(data: dict, project_info: dict | None = None) -> list[dic
         "작업일보_자재": mats,
         "작업일보_인원": names_all,
         "작업일보_일자": sorted(d.isoformat() for d in (_date_2or4(r.get("일자")) for r in reports) if d),
+        "작업일보_일별인원": _daily_headcount(reports),
+    }
+    return results
+
+
+# ── doc09. 화재위험작업허가서 ─────────────────────────────────
+_FIRE_DOC = "화재위험작업허가서"
+_FIRE_EDU_SLOTS = 6                                        # 허가서 '현장 안전교육' 서명란 칸 수
+_MARK_OK = ("O", "0", "○", "◯", "〇", "V", "✓", "✔")      # 해당·실시 표시 (AI가 O를 숫자 0으로 읽기도 함)
+# 첨부2 필수 사진 — (카드 표시명, 설명에 들어 있어야 할 낱말 중 하나). '신호수 배치'는 선택이라 제외
+_FIRE_PHOTOS = (("화재위험작업 게시 안내", ("안내", "게시", "개시")),
+                ("화재감시자 배치", ("감시자",)),
+                ("소화기 비치", ("소화기",)),
+                ("불티방지포", ("불티",)))
+
+
+def _review_doc09_combined(files: list, project_info: dict | None,
+                            company: str | None = None) -> list[dict]:
+    """화재위험작업허가서 — 하이브리드 (AI: 허가서·첨부1·첨부2 추출 / Python: 판정)."""
+    if config.USE_MOCK:
+        return MOCK_RESULT
+    if not files:
+        return [make_result("서류 첨부 여부", "NG", "미첨부", "파일이 업로드되지 않음")]
+    prompt = _build_prompt("doc09", _FIRE_DOC, project_info)
+    file_parts = [{"mime_type": _get_mime(fn), "data": fb} for fn, fb in files]
+    try:
+        raw = _call_gemini_multifile(prompt, file_parts, company=company, doc_id="doc09")
+        data = _parse_json_object(raw)
+    except Exception as e:
+        return [make_result("AI 데이터 추출 오류", "WARN", "-", str(e)[:300])]
+    return _doc09_apply_rules(data, project_info, len(files))
+
+
+def _hazard_key(row: dict) -> tuple[str, str]:
+    """위험물 행 비교용 — 공백·대소문자 차이 무시 (예: '10 L' = '10l')."""
+    norm = lambda v: re.sub(r"\s+", "", str(v or "")).upper()
+    return (norm(row.get("물질명")), norm(row.get("용량")))
+
+
+def _doc09_apply_rules(data: dict, project_info: dict | None, n_files: int = 1) -> list[dict]:
+    """화재위험작업허가서 판정.
+    · 허가서·첨부1·첨부2 모두 필수
+    · 작업장소 ↔ 공사명, 허가일자 ≤ 작업일자, 안전조치 ①~⑧ 해당·실시 표시, 서명 2곳
+    · 위험물 현황: 허가서·첨부1 각 1개 이상 + 서로 같음
+    · 첨부2 사진: 게시 안내·화재감시자·소화기·불티방지포 필수 (신호수 배치는 선택)
+    · 작업일보 대조(작업일자·교육 인원수)는 apply_cross_checks 에서 처리 → 작업일자·인원수를 _추출 에 붙임
+    """
+    data = data if isinstance(data, dict) else {}
+    permit = data.get("허가서") if isinstance(data.get("허가서"), dict) else None
+    att1 = data.get("첨부1") if isinstance(data.get("첨부1"), dict) else None
+    att2 = data.get("첨부2") if isinstance(data.get("첨부2"), dict) else None
+    has = lambda d: bool(d) and d.get("있음") is not False
+
+    results = [make_result("서류 첨부 여부", "OK", f"{n_files}개 파일 첨부", "첨부 확인")]
+    missing = [nm for nm, d in (("허가서", permit), ("첨부1(재해예방조치 및 화재위험작업)", att1),
+                                 ("첨부2(현장사진)", att2)) if not has(d)]
+    if missing:
+        results.append(make_result("허가서·첨부1·첨부2 구성", "NG", "누락: " + ", ".join(missing),
+                                   "허가서·첨부1·첨부2는 모두 필수입니다 — 누락 서류를 첨부하세요"))
+    else:
+        results.append(make_result("허가서·첨부1·첨부2 구성", "OK", "허가서 · 첨부1 · 첨부2", "3가지 모두 첨부"))
+
+    p = permit if has(permit) else {}
+    work_day = _date_2or4(p.get("작업일자"))
+    if has(permit):
+        # 1. 작업장소 ↔ 공사명
+        place = str(p.get("작업장소") or "").strip()
+        pname = str((project_info or {}).get("name") or "").strip()
+        if not place:
+            results.append(make_result("공사명 확인", "NG", "-", "허가서 '작업장소'를 읽지 못함 — 기재 확인 필요"))
+        elif not pname:
+            results.append(make_result("공사명 확인", "SKIP", place, "입력된 공사명이 없어 비교 생략"))
+        else:
+            ok, why = _site_match(pname, place)
+            results.append(make_result("공사명 확인", "OK" if ok else "NG", place,
+                                       f"공사명과 일치 ({why})" if ok else f"공사명 '{pname}'과 작업장소가 다름 ({why})"))
+
+        # 2. 허가일자 ≤ 작업일자
+        permits = [d for d in (_date_2or4(x) for x in (p.get("허가일자") or [])) if d]
+        if not work_day or not permits:
+            miss = "작업일시" if not work_day else "허가일자"
+            results.append(make_result("허가일자 확인", "NG", _fmt_date(work_day), f"허가서 '{miss}'을(를) 읽지 못함 — 기재 확인 필요"))
+        else:
+            late = [d for d in permits if d > work_day]
+            desc = f"허가 {', '.join(sorted({_fmt_date(d) for d in permits}))} / 작업 {_fmt_date(work_day)}"
+            if late:
+                results.append(make_result("허가일자 확인", "NG", desc, "작업일보다 늦게 허가됨 — 허가는 작업 전(당일 포함)이어야 함"))
+            else:
+                results.append(make_result("허가일자 확인", "OK", desc, "작업일 이전(당일 포함) 허가"))
+
+        # 3. 안전조치 ①~⑧ 해당·실시 표시
+        rows = {}
+        for r in p.get("안전조치") or []:
+            if isinstance(r, dict):
+                try:
+                    rows[int(r.get("번호"))] = r
+                except (TypeError, ValueError):
+                    continue
+        bad = []
+        for n in range(1, 9):
+            r = rows.get(n) or {}
+            marks = [str(r.get(k) or "").strip().upper() for k in ("해당여부", "실시여부")]
+            if not all(m in _MARK_OK for m in marks):
+                bad.append(f"{n}번({'/'.join(m or '빈칸' for m in marks)})")
+        if bad:
+            results.append(make_result("안전조치 확인", "NG", f"{8 - len(bad)}/8 표시",
+                                       "해당·실시 칸이 O가 아닌 항목: " + ", ".join(bad)))
+        else:
+            results.append(make_result("안전조치 확인", "OK", "8/8 표시", "①~⑧ 해당·실시 모두 O"))
+
+        # 4. 서명 2곳
+        sign_miss = [nm for nm, k in (("안전조치 확인", "안전조치확인_서명"), ("사업주 확인", "사업주확인_서명"))
+                     if not p.get(k)]
+        if sign_miss:
+            results.append(make_result("서명/날인 확인", "NG", "누락: " + ", ".join(sign_miss),
+                                       "안전조치 확인·사업주 확인 칸에 서명 또는 날인 필요"))
+        else:
+            results.append(make_result("서명/날인 확인", "OK", "안전조치 확인 · 사업주 확인", "서명/날인 확인"))
+
+    # 5. 위험물 현황 — 허가서·첨부1 각 1개 이상 + 같아야 함
+    if has(permit) and has(att1):
+        h1 = [r for r in (p.get("위험물") or []) if isinstance(r, dict) and str(r.get("물질명") or "").strip()]
+        h2 = [r for r in (att1.get("위험물") or []) if isinstance(r, dict) and str(r.get("물질명") or "").strip()]
+        fmt = lambda rows: ", ".join(f"{r.get('물질명')} {r.get('용량') or ''}".strip() for r in rows) or "없음"
+        desc = f"허가서 {fmt(h1)} / 첨부1 {fmt(h2)}"
+        if not h1 or not h2:
+            empty = [nm for nm, h in (("허가서", h1), ("첨부1", h2)) if not h]
+            results.append(make_result("위험물 현황", "NG", desc[:300], f"{', '.join(empty)} 위험물 현황이 비어 있음 — 1개 이상 작성 필요"))
+        elif sorted(map(_hazard_key, h1)) != sorted(map(_hazard_key, h2)):
+            results.append(make_result("위험물 현황", "NG", desc[:300], "허가서와 첨부1의 위험물 현황(물질명·용량)이 다름"))
+        else:
+            results.append(make_result("위험물 현황", "OK", desc[:300], "허가서·첨부1 위험물 현황 일치"))
+
+    # 6. 첨부2 현장사진 — 필수 4종
+    if has(att2):
+        caps = [str(c) for c in (att2.get("사진_공정") or []) if str(c or "").strip()]
+        joined = " ".join(caps)
+        lack = [nm for nm, words in _FIRE_PHOTOS if not any(w in joined for w in words)]
+        if lack:
+            results.append(make_result("현장사진 확인", "NG", ", ".join(caps)[:300] or "-",
+                                       "필수 사진 누락: " + ", ".join(lack) + " (신호수 배치는 선택)"))
+        else:
+            results.append(make_result("현장사진 확인", "OK", ", ".join(caps)[:300],
+                                       "게시 안내·화재감시자·소화기·불티방지포 사진 확인 (신호수 배치는 선택)"))
+
+    edu = [n for n in (p.get("교육명단") or []) if str(n or "").strip()]
+    results[0][_EXTRACT_KEY] = {
+        "작업일자": work_day.isoformat() if work_day else None,
+        "교육인원": len(edu) if has(permit) else None,
+        "교육명단": edu,
     }
     return results
 
@@ -1056,6 +1238,57 @@ def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> d
                    + _AI_READ_NOTE_DOC)
             fuse_cards.append(make_result("작업일보 융착 개소 대조", "NG", f"공정 완료 {slips_n}장", msg))
             work_cards.append(make_result("융착 데이터 대조", "NG", f"융착 {work_n}개소", msg))
+
+    # 화재위험작업허가서 ↔ 작업일보 — ① 작업일자가 작업일보 날짜에 있음 ② 교육 인원수 = 그날 작업일보 투입인원
+    #   → 어긋나면 양쪽 서류 모두 NG
+    fire_cards = all_results.get(_FIRE_DOC)
+    if fire_cards and _FIRE_DOC in extracted:
+        fe = extracted[_FIRE_DOC]
+        fday = _date_2or4(fe.get("작업일자"))
+        wk = extracted.get(WORK) or {}
+        wcards = all_results.get(WORK)
+
+        def _both(item_f: str, item_w: str, status: str, val_f: str, val_w: str, memo: str) -> None:
+            fire_cards.append(make_result(item_f, status, val_f, memo))
+            if wcards:
+                wcards.append(make_result(item_w, status, val_w, memo))
+
+        if not fday:
+            fire_cards.append(make_result("작업일보 작업일자 대조", "SKIP", "-", "허가서 작업일시를 읽지 못해 대조 생략"))
+        elif not work_days:
+            fire_cards.append(make_result("작업일보 작업일자 대조", "SKIP", _fmt_date(fday),
+                                          "작업일보 날짜를 읽지 못함(미첨부·해당없음 포함) — 대조 생략"))
+        elif fday not in work_days:
+            _both("작업일보 작업일자 대조", "화재위험작업 작업일자 대조", "NG", _fmt_date(fday),
+                  ", ".join(_fmt_date(d) for d in work_days),
+                  f"화재위험작업 작업일 {_fmt_date(fday)}이(가) 작업일보 날짜"
+                  f"({', '.join(_fmt_date(d) for d in work_days)})에 없음" + _AI_READ_NOTE_DOC)
+        else:
+            _both("작업일보 작업일자 대조", "화재위험작업 작업일자 대조", "OK", _fmt_date(fday), _fmt_date(fday),
+                  f"작업일보 {_fmt_date(fday)}와 같은 날")
+            edu_n = fe.get("교육인원")
+            day_n = (wk.get("작업일보_일별인원") or {}).get(fday.isoformat())
+            names = ", ".join(fe.get("교육명단") or [])
+            if day_n is None or not edu_n:
+                miss = "작업일보 그날 투입인원(금일)" if day_n is None else "허가서 현장 안전교육 명단"
+                _both("작업일보 인원수 대조", "화재위험작업 교육 인원수 대조", "NG",
+                      f"교육 {edu_n or 0}명", f"투입 {day_n if day_n is not None else '-'}명",
+                      f"{miss}을(를) 읽지 못해 대조할 수 없음 — 기재 확인 필요" + _AI_READ_NOTE_DOC)
+            elif edu_n == day_n:
+                _both("작업일보 인원수 대조", "화재위험작업 교육 인원수 대조", "OK",
+                      f"교육 {edu_n}명", f"투입 {day_n}명",
+                      f"현장 안전교육 {edu_n}명 = 작업일보 {_fmt_date(fday)} 투입인원 {day_n}명 (명단: {names})"[:300])
+            elif day_n > _FIRE_EDU_SLOTS and edu_n >= _FIRE_EDU_SLOTS:
+                # 허가서 교육 서명란은 6칸뿐 — 작업자가 7명 이상이면 6칸을 다 채운 것으로 충분
+                _both("작업일보 인원수 대조", "화재위험작업 교육 인원수 대조", "OK",
+                      f"교육 {edu_n}명", f"투입 {day_n}명",
+                      (f"작업일보 {_fmt_date(fday)} 투입인원 {day_n}명 — 허가서 교육 서명란 "
+                       f"{_FIRE_EDU_SLOTS}칸을 모두 채움 (명단: {names})")[:300])
+            else:
+                _both("작업일보 인원수 대조", "화재위험작업 교육 인원수 대조", "NG",
+                      f"교육 {edu_n}명", f"투입 {day_n}명",
+                      (f"현장 안전교육 {edu_n}명 ≠ 작업일보 {_fmt_date(fday)} 투입인원 {day_n}명 (교육 명단: {names})"
+                       + _AI_READ_NOTE_DOC))
 
     # 자재성적서 — ① 성적서 날짜가 착공일(준공계) 이전 ② 작업일보 자재의 성적서가 모두 있음
     #             → 어긋나면 양쪽 서류 모두 NG
@@ -2057,6 +2290,10 @@ def _review_document_inner(doc_id: str, doc_name: str, files: list,
     # doc10 — 자재성적서 하이브리드 (멀티파일 1회 호출)
     if doc_id == "doc10":
         return _review_doc10_combined(files, project_info, company=company)
+
+    # doc09 — 화재위험작업허가서 하이브리드 (멀티파일 1회 호출)
+    if doc_id == "doc09":
+        return _review_doc09_combined(files, project_info, company=company)
 
     # doc05 — 유형 식별 + 작업일보 추출 하이브리드 (멀티파일 1회 호출)
     if doc_id == "doc05":
