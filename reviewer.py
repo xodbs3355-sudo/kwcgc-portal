@@ -2262,6 +2262,16 @@ def _review_document_inner(doc_id: str, doc_name: str, files: list,
             "(공사지원담당자가 별도 확인)."
         )]
 
+    # doc07 저심도배관현황 — 실제 작성 샘플이 없어 검토 로직 보완 전까지 기타서류처럼 처리 (AI 호출 없음).
+    # 필요서류(참고): 보호조치 사진, 위치 확인 전경 사진, 이격/심도 표기 도면
+    if doc_id == "doc07":
+        names = ", ".join(fn for fn, _b in files)
+        return [make_result(
+            "서류 첨부 여부", "WARN", f"{len(files)}개 파일: {names}"[:300],
+            "\"저심도배관현황\"은 현재 검토로직 보완 중이므로 '시공관리자 확인'으로 처리 후 "
+            "공사지원담당자가 별도 검토 예정"
+        )]
+
     # attachment_only 서류 — AI 호출 생략, 첨부만 확인
     if _is_attachment_only(doc_id):
         return [make_result(
