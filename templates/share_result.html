@@ -14,42 +14,21 @@
     <section class="share-section share-info">
       <h2 class="share-section-title">공사 정보</h2>
       <div class="share-info-grid">
-        {% if project_info.get('name') %}
+        {% macro info_row(label, value) %}
           <div class="share-info-row">
-            <span class="share-info-label">공사명</span>
-            <span class="share-info-value">{{ project_info.get('name') }}</span>
+            <span class="share-info-label">{{ label }}</span>
+            <span class="share-info-value">{{ value if value else '-' }}</span>
           </div>
-        {% endif %}
-        {% if project_info.get('date') %}
-          <div class="share-info-row">
-            <span class="share-info-label">준공일자</span>
-            <span class="share-info-value">{{ project_info.get('date') }}</span>
-          </div>
-        {% endif %}
+        {% endmacro %}
+        {{ info_row('공사명', project_info.get('name')) }}
+        {{ info_row('시공사', company) }}
+        {{ info_row('착공일자', project_info.get('start_date')) }}
+        {{ info_row('준공일자', project_info.get('date')) }}
+        {{ info_row('준공연장', (project_info.get('extension') ~ 'm') if project_info.get('extension') else '') }}
         {% if project_info.get('amount') %}
-          <div class="share-info-row">
-            <span class="share-info-label">준공금액</span>
-            <span class="share-info-value">{{ project_info.get('amount') }}</span>
-          </div>
+          {{ info_row('준공금액', project_info.get('amount')) }}
         {% endif %}
-        {% if project_info.get('extension') %}
-          <div class="share-info-row">
-            <span class="share-info-label">준공연장</span>
-            <span class="share-info-value">{{ project_info.get('extension') }}m</span>
-          </div>
-        {% endif %}
-        {% if project_info.get('road_material') %}
-          <div class="share-info-row">
-            <span class="share-info-label">도로재질</span>
-            <span class="share-info-value">{{ project_info.get('road_material') }}</span>
-          </div>
-        {% endif %}
-        {% if company %}
-          <div class="share-info-row">
-            <span class="share-info-label">시공사</span>
-            <span class="share-info-value">{{ company }}</span>
-          </div>
-        {% endif %}
+        {{ info_row('기타사항', '도로재질: ' ~ (project_info.get('road_material') or '-') ~ ' · 기존관재질: ' ~ (old_pipe or '-')) }}
       </div>
     </section>
 
@@ -61,9 +40,9 @@
           <div class="share-stat-num">{{ counts.OK }}</div>
           <div class="share-stat-label">양호</div>
         </div>
-        <div class="share-stat share-stat-ng">
-          <div class="share-stat-num">{{ counts.NG + counts.WARN }}</div>
-          <div class="share-stat-label">보완 또는 확인</div>
+        <div class="share-stat share-stat-check">
+          <div class="share-stat-num">{{ counts.CHECK }}</div>
+          <div class="share-stat-label">확인 필요<br><span class="share-stat-sub">시공관리자 확인 처리</span></div>
         </div>
         <div class="share-stat share-stat-skip">
           <div class="share-stat-num">{{ counts.SKIP }}</div>
@@ -87,12 +66,15 @@
             {% set warn_count = rows | selectattr('결과', 'equalto', 'WARN') | list | length %}
             {% set skip_count = rows | selectattr('결과', 'equalto', 'SKIP') | list | length %}
             {% set issue_count = ng_count + warn_count %}
-            <details class="share-doc" {% if issue_count > 0 %}open{% endif %}>
+            {% set check_count = rows | selectattr('검토자_확인') | list | length %}
+            <details class="share-doc" {% if issue_count > 0 or check_count > 0 %}open{% endif %}>
               <summary class="share-doc-head">
                 <span class="share-doc-num">{{ doc.num }}</span>
                 <span class="share-doc-name">{{ doc.name }}</span>
                 {% if issue_count > 0 %}
                   <span class="share-badge share-badge-issue">보완 또는 확인 {{ issue_count }}</span>
+                {% elif check_count > 0 %}
+                  <span class="share-badge share-badge-check">확인 필요 {{ check_count }}</span>
                 {% elif skip_count == rows|length %}
                   <span class="share-badge share-badge-skip">해당 없음</span>
                 {% else %}
@@ -101,10 +83,14 @@
               </summary>
               <div class="share-doc-body">
                 {% for item in rows %}
-                  <div class="share-row share-row-{{ item['결과']|lower }}">
-                    <span class="share-row-status status-{{ item['결과']|lower }}">{{ item['결과'] }}</span>
+                  {% set st = 'CHECK' if item.get('검토자_확인') else item['결과'] %}
+                  <div class="share-row share-row-{{ st|lower }}">
+                    <span class="share-row-status status-{{ st|lower }}">{{ st }}</span>
                     <div class="share-row-content">
                       <div class="share-row-title">{{ item['항목'] }}</div>
+                      {% if item.get('검토자_확인') %}
+                        <div class="share-row-meta share-row-check-note">시공관리자 확인 처리 (원본 결과: {{ item.get('원본_결과') or '-' }}) — 직접 확인 필요</div>
+                      {% endif %}
                       {% if item.get('추출값') and item['추출값'] not in ('-', '') %}
                         <div class="share-row-meta"><strong>추출값:</strong> {{ item['추출값'] }}</div>
                       {% endif %}

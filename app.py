@@ -8,6 +8,7 @@ import os
 import pickle
 import secrets
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
@@ -154,6 +155,57 @@ def _session_meta_path(sess_id: str) -> str:
     return os.path.join(SESSION_DIR, f"{sess_id}.names.json")
 
 
+# 업로드 임시 파일 자동 삭제: 마지막 사용(저장·읽기) 후 이 시간이 지나면 지운다.
+# '공사 불러오기'는 브라우저(IndexedDB)에 보관된 파일을 다시 올리므로 영향 없음.
+UPLOAD_TTL_SECONDS = 6 * 60 * 60
+_PURGE_INTERVAL_SECONDS = 10 * 60   # 청소 검사는 최대 10분에 한 번만
+_last_purge_at = 0.0
+
+
+def _touch_session_files(sess_id: str) -> None:
+    """읽을 때마다 파일의 '마지막 수정 시각'을 지금으로 갱신 → 사용 중인 세션은 지워지지 않음."""
+    for path in (_session_file_path(sess_id), _session_meta_path(sess_id)):
+        if os.path.exists(path):
+            try:
+                os.utime(path, None)
+            except OSError as e:
+                app.logger.warning("업로드 파일 사용시각 갱신 실패(%s): %s", path, e)
+
+
+def purge_old_uploads(force: bool = False) -> int:
+    """SESSION_DIR 에서 마지막 사용 후 UPLOAD_TTL_SECONDS 가 지난 파일 삭제. 삭제 개수 반환."""
+    global _last_purge_at
+    now = time.time()
+    if not force and now - _last_purge_at < _PURGE_INTERVAL_SECONDS:
+        return 0
+    _last_purge_at = now
+    removed = 0
+    try:
+        names = os.listdir(SESSION_DIR)
+    except OSError as e:
+        app.logger.warning("업로드 임시폴더 목록 읽기 실패: %s", e)
+        return 0
+    for name in names:
+        if not (name.endswith(".pkl") or name.endswith(".names.json")):
+            continue
+        path = os.path.join(SESSION_DIR, name)
+        try:
+            if now - os.path.getmtime(path) > UPLOAD_TTL_SECONDS:
+                os.remove(path)
+                removed += 1
+        except OSError as e:
+            app.logger.warning("오래된 업로드 파일 삭제 실패(%s): %s", name, e)
+    if removed:
+        app.logger.info("업로드 임시파일 자동 삭제: %d개 (마지막 사용 후 %d시간 경과)",
+                        removed, UPLOAD_TTL_SECONDS // 3600)
+    return removed
+
+
+@app.before_request
+def _purge_old_uploads_hook():
+    purge_old_uploads()
+
+
 def load_uploaded() -> dict:
     """전체 업로드 데이터 (bytes 포함) — Gemini 검토/미리보기/PDF 출력용."""
     sess_id = session.get("sess_id")
@@ -162,6 +214,7 @@ def load_uploaded() -> dict:
     path = _session_file_path(sess_id)
     if not os.path.exists(path):
         return {}
+    _touch_session_files(sess_id)
     with open(path, "rb") as f:
         return pickle.load(f)
 
@@ -177,6 +230,7 @@ def load_file_names() -> dict:
     if not sess_id:
         return {}
     meta_path = _session_meta_path(sess_id)
+    _touch_session_files(sess_id)
     if os.path.isfile(meta_path):
         try:
             with open(meta_path, "r", encoding="utf-8") as f:
@@ -528,10 +582,20 @@ def review():
                 all_results[name] = future.result()
 
     # 서류 간 대조 (예: 기밀시험 시험일자 ↔ 준공계 착공일자) — 모든 서류 검토 후 1회
+    extracted = {}
     try:
-        reviewer.apply_cross_checks(all_results, project_info)
+        extracted = reviewer.apply_cross_checks(all_results, project_info) or {}
     except Exception as e:
         app.logger.warning("서류 간 대조 실패(검토 결과는 그대로 사용): %s", e)
+
+    # 준공계에서 AI 가 읽은 착공일자 → QR 공유 페이지 '공사 정보' 표시용으로 보관
+    start = reviewer._date_2or4((extracted.get("준공계") or {}).get("착공일자"))
+    info = dict(session.get("project_info", {}))
+    if start:
+        info["start_date"] = start.strftime("%Y-%m-%d")
+    else:
+        info.pop("start_date", None)
+    session["project_info"] = info
 
     session["review_results"] = all_results
 
@@ -761,36 +825,37 @@ def chat_history():
 def download_pdf():
     if "company" not in session:
         return redirect(url_for("login"))
+    all_results = session.get("review_results") or {}
+    overrides = session.get("manual_overrides") or {}
+    all_results = _apply_overrides(all_results, overrides)  # 검토자 OK 처리 반영
+
+    # 출력 차단: 보완 또는 확인(NG·WARN) 항목이 남아 있으면 출력하지 않고 결과 화면 안내창으로
+    # (큰 업로드 파일을 읽기 전에 먼저 확인)
+    if any(r.get("결과") in ("NG", "WARN")
+           for rows in all_results.values() for r in (rows or [])):
+        return redirect(url_for("result", blocked=1))
+
     uploaded = load_uploaded()
     if not uploaded:
         flash("첨부된 파일이 없습니다.", "error")
         return redirect(url_for("result"))
 
     # 검토 결과를 share_store 에 저장하고 QR URL 생성
-    # 동일 세션 내 첫 다운로드 시에만 새 review_id 생성, 재다운로드 시 재사용
+    # 출력할 때마다 새로 저장 → QR 은 '그 PDF 를 출력한 시점'의 검토 결과를 보여 준다
+    # (재검토·시공관리자 확인 변경 후 재출력하면 새 QR. 이전 PDF 의 QR 은 이전 결과 그대로)
     share_url = None
-    all_results = session.get("review_results") or {}
-    overrides = session.get("manual_overrides") or {}
-    all_results = _apply_overrides(all_results, overrides)  # 검토자 OK 처리 반영
     project_info = session.get("project_info", {})
     company = session.get("company", "")
     if all_results:
-        review_id = session.get("share_review_id")
-        # 기존 ID 가 만료/삭제됐는지 확인
-        if review_id and not share_store.load(review_id):
-            review_id = None
-        if not review_id:
-            try:
-                review_id = share_store.save({
-                    "company": company,
-                    "project_info": project_info,
-                    "all_results": all_results,
-                })
-                session["share_review_id"] = review_id
-            except Exception:
-                review_id = None
-        if review_id:
+        try:
+            review_id = share_store.save({
+                "company": company,
+                "project_info": project_info,
+                "all_results": all_results,
+            })
             share_url = url_for("share_result", review_id=review_id, _external=True)
+        except Exception as e:
+            app.logger.warning("QR 공유 결과 저장 실패 — QR 없이 PDF 출력: %s", e)
 
     pdf_bytes = output.merge_attachments_to_pdf(
         uploaded, DOCUMENTS,
@@ -898,25 +963,35 @@ def share_result(review_id: str):
     all_results = payload.get("all_results", {})
     project_info = payload.get("project_info", {})
 
-    counts = {"OK": 0, "NG": 0, "WARN": 0, "SKIP": 0}
+    # CHECK = 시공관리자가 '확인(OK 처리)'한 항목이 있는 서류 → 공사지원담당자가 직접 확인
+    counts = {"OK": 0, "NG": 0, "WARN": 0, "SKIP": 0, "CHECK": 0}
     for _name, rows in all_results.items():
         if not rows:
             continue
         has_ng = any(r["결과"] == "NG" for r in rows)
         has_warn = any(r["결과"] == "WARN" for r in rows)
         all_skip = all(r["결과"] == "SKIP" for r in rows)
+        has_check = any(r.get("검토자_확인") for r in rows)
         if all_skip:
             counts["SKIP"] += 1
         elif has_ng:
             counts["NG"] += 1
         elif has_warn:
             counts["WARN"] += 1
+        elif has_check:
+            counts["CHECK"] += 1
         else:
             counts["OK"] += 1
     verdict_pass = (counts["NG"] == 0 and counts["WARN"] == 0)
 
+    # 기존관재질: 발주서 값 우선, 없으면 준공정보의 'PLP 해당' 체크로 표시
+    old_pipe = (project_info.get("order") or {}).get("old_pipe") or ""
+    if not old_pipe and "plp" in project_info:
+        old_pipe = "PLP" if project_info.get("plp") else "PLP 아님"
+
     return render_template(
         "share_result.html",
+        old_pipe=old_pipe,
         documents=DOCUMENTS,
         all_results=all_results,
         project_info=project_info,
