@@ -36,9 +36,15 @@ def _resolve_file() -> str:
 
 USAGE_FILE = _resolve_file()
 
-# Gemini 3.5 Flash-Lite 단가 (USD per 1M tokens)
+# Gemini 3.5 Flash-Lite 단가 (USD per 1M tokens) — 모델 지정이 없을 때 기본값
 PRICE_INPUT_PER_M = 0.30
 PRICE_OUTPUT_PER_M = 2.50
+# 모델별 단가 (USD per 1M tokens: 입력, 출력)
+# gemini-3.5-flash: $1.50 / $9.00 — 2026-05 출시 보도·제3자 가격표 기준 (Google 공식 표에서 직접 확인 못 함)
+MODEL_PRICES = {
+    "gemini-3.5-flash-lite": (PRICE_INPUT_PER_M, PRICE_OUTPUT_PER_M),
+    "gemini-3.5-flash": (1.50, 9.00),
+}
 USD_TO_KRW = 1500   # 환율 조회가 한 번도 성공하지 못했을 때만 쓰는 기본값
 
 # ── 환율 (하루 1회 자동 갱신) ─────────────────────────────────
@@ -150,14 +156,14 @@ def get_usd_krw() -> float:
         return _fx_cache["rate"]
 
 
-def _calc_cost_krw(prompt_tokens: int, completion_tokens: int) -> float:
-    cost_usd = (prompt_tokens * PRICE_INPUT_PER_M
-                + completion_tokens * PRICE_OUTPUT_PER_M) / 1_000_000
+def _calc_cost_krw(prompt_tokens: int, completion_tokens: int, model: str | None = None) -> float:
+    p_in, p_out = MODEL_PRICES.get(model or "", (PRICE_INPUT_PER_M, PRICE_OUTPUT_PER_M))
+    cost_usd = (prompt_tokens * p_in + completion_tokens * p_out) / 1_000_000
     return round(cost_usd * get_usd_krw(), 4)
 
 
 def record(company: str, doc_id: str,
-           prompt_tokens: int, completion_tokens: int) -> None:
+           prompt_tokens: int, completion_tokens: int, model: str | None = None) -> None:
     """Gemini 호출 1회 기록 — append-only JSONL."""
     entry = {
         "ts": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -165,7 +171,8 @@ def record(company: str, doc_id: str,
         "doc": doc_id or "",
         "prompt_tokens": int(prompt_tokens or 0),
         "completion_tokens": int(completion_tokens or 0),
-        "cost_krw": _calc_cost_krw(prompt_tokens or 0, completion_tokens or 0),
+        "model": model or "",
+        "cost_krw": _calc_cost_krw(prompt_tokens or 0, completion_tokens or 0, model),
     }
     try:
         with open(USAGE_FILE, "a", encoding="utf-8") as f:

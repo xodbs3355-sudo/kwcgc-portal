@@ -519,6 +519,10 @@ def review():
                 _info[_bf] = (request.form.get(_bf) == "true")
         session["project_info"] = _info
 
+    # 발주서 미첨부 → 검토하지 않음 (기존관 PLP·공사명 등 판정 기준이 발주서에서 옴)
+    if not (session.get("project_info") or {}).get("order"):
+        return redirect(url_for("index", need_order=1))
+
     uploaded = load_uploaded()
     skips = session.get("skips", {})
     project_info = session.get("project_info", {})
@@ -1161,6 +1165,14 @@ def admin_usage():
         "gemini-2.5-pro": "Gemini 2.5 Pro",
     }
     model_display = model_display_map.get(config.GEMINI_MODEL, config.GEMINI_MODEL)
+    # 서류별로 다른 모델을 쓰는 경우 함께 표시 (예: 6번 서류 Flash)
+    extra = []
+    for did, m in config.DOC_MODELS.items():
+        if m != config.GEMINI_MODEL:
+            num = next((d["num"] for d in DOCUMENTS if d["id"] == did), did)
+            extra.append(f"{num}번 서류: {model_display_map.get(m, m)}")
+    if extra:
+        model_display += " (" + ", ".join(extra) + ")"
 
     return render_template(
         "admin_usage.html",

@@ -3,6 +3,7 @@
 """
 import io
 import json
+import logging
 import datetime
 import re
 import time
@@ -12,6 +13,8 @@ import config
 import prompts_store
 import usage_store
 from documents import DOCUMENTS
+
+log = logging.getLogger(__name__)
 
 
 def make_result(item: str, status: str, extracted: str, note: str) -> dict:
@@ -36,13 +39,14 @@ def _call_gemini(prompt: str, file_bytes: bytes, mime_type: str,
     """
     import google.generativeai as genai
     genai.configure(api_key=config.GEMINI_API_KEY)
-    model = genai.GenerativeModel(config.GEMINI_MODEL)
+    model_name = config.model_for(doc_id)
+    model = genai.GenerativeModel(model_name)
     file_part = {"mime_type": mime_type, "data": file_bytes}
 
     for attempt in range(max_retries + 1):
         try:
             response = model.generate_content([prompt, file_part])
-            _record_usage(response, company, doc_id)
+            _record_usage(response, company, doc_id, model_name)
             return response.text
         except Exception as e:
             error_msg = str(e)
@@ -55,8 +59,10 @@ def _call_gemini(prompt: str, file_bytes: bytes, mime_type: str,
             raise
 
 
-def _record_usage(response, company: str | None, doc_id: str | None) -> None:
-    """Gemini response 의 usage_metadata 를 usage_store 에 기록."""
+def _record_usage(response, company: str | None, doc_id: str | None,
+                  model_name: str | None = None) -> None:
+    """Gemini response 의 usage_metadata 를 usage_store 에 기록.
+    출력 토큰 = 답변 토큰 + 생각(thinking) 토큰 (Flash 는 생각 토큰도 출력 요금으로 과금)."""
     if not company or not doc_id:
         return
     try:
@@ -64,11 +70,12 @@ def _record_usage(response, company: str | None, doc_id: str | None) -> None:
         if not meta:
             return
         pt = getattr(meta, "prompt_token_count", 0) or 0
-        ct = getattr(meta, "candidates_token_count", 0) or 0
-        usage_store.record(company, doc_id, pt, ct)
-    except Exception:
-        # usage 기록 실패가 검토를 막으면 안 됨
-        pass
+        ct = (getattr(meta, "candidates_token_count", 0) or 0) \
+            + (getattr(meta, "thoughts_token_count", 0) or 0)
+        usage_store.record(company, doc_id, pt, ct, model=model_name)
+    except Exception as e:
+        # usage 기록 실패가 검토를 막으면 안 됨 — 사유만 로그
+        log.warning("사용량 기록 실패(%s): %s", doc_id, e)
 
 
 def _parse_json(raw: str) -> list[dict]:
@@ -505,7 +512,7 @@ def _review_doc05_combined(files: list, project_info: dict | None,
         data = _parse_json_object(raw)
     except Exception as e:
         return [make_result("AI 데이터 추출 오류", "WARN", "-", str(e)[:300])]
-    return _doc05_apply_rules(data)
+    return _doc05_apply_rules(data, project_info)
 
 
 _NAME_ABBR_RE = re.compile(r"외\s*\d+|외\s*[0-9]*\s*(명|인)|등\s*\d+\s*(명|인)")
@@ -516,7 +523,7 @@ def _split_names(text: str) -> list[str]:
     return [n for n in re.split(r"[,，·/\s]+", text or "") if n]
 
 
-def _count_pair(raw, diameter: str) -> tuple[int, int] | None:
+def _count_pair(raw, diameter: str, plp: bool | None = None) -> tuple[int, int] | None:
     """용접/융착 '금일' 칸 → (용접, 융착). 'a/b' 는 용접 a·융착 b,
     숫자 하나면 관경 단위로 구분 (A = 강관 용접, 그 외(mm) = PE 융착)."""
     t = "".join(str(raw if raw is not None else "").split())
@@ -527,9 +534,26 @@ def _count_pair(raw, diameter: str) -> tuple[int, int] | None:
         return int(m.group(1)), int(m.group(2))
     if re.fullmatch(r"\d+", t):
         n = int(t)
-        steel = bool(re.search(r"\d\s*A\b", str(diameter or ""), re.I))
-        return (n, 0) if steel else (0, n)
+        return (n, 0) if _is_steel(diameter, plp) else (0, n)
     return None
+
+
+def _is_pe63(diameter) -> bool:
+    """관경 63 — 단위(A·mm) 표기와 상관없이 PE관(무조건 융착)."""
+    return bool(re.search(r"(?<!\d)63(?!\d)", str(diameter or "")))
+
+
+def _is_steel(diameter, plp: bool | None = None) -> bool:
+    """강관(용접 대상) 여부.
+    · 63 → 단위와 상관없이 PE관 (무조건 융착)
+    · 63 외 관경(50·75·200 등)은 과거 PE 규격에도 있는 숫자라 단위만으로는 판단 불가
+      → 기존관 재질(준공정보 '기존관 PLP' / 발주서)로 판정: PLP 면 강관(용접), PE 면 PE관(융착)
+    · 기존관 재질 정보가 없을 때만 단위로 추정 ('A' 표기 = 강관)"""
+    if _is_pe63(diameter):
+        return False
+    if plp is not None:
+        return bool(plp)
+    return bool(re.search(r"\d\s*A\b", str(diameter or ""), re.I))
 
 
 # 장비 검교정 유효기간 (작업일이 교정일 + N년 되는 날부터 NG)
@@ -570,6 +594,81 @@ def _form_card(item: str, docs: list, parts: dict, extra=None) -> dict:
     return make_result(item, "OK", "최신 양식", "최신 양식의 칸 모두 있음")
 
 
+def _risk_eval_card(tbms: list) -> dict | None:
+    """교육일지 위험성평가 — '비대상'에 체크했으면 위험요인·개선대책 칸은 비어 있어야 함.
+    (위험성평가 대상일 경우만 위험요인과 개선대책을 작성) 체크 칸이 없는 과거 양식은 양식 카드에서 NG."""
+    tbms = [t for t in tbms if t.get("위험성평가_대상여부")]
+    if not tbms:
+        return None
+    bad, unread, marks = [], [], []
+    multi = len(tbms) > 1
+    for t in tbms:
+        day = (t.get("작성일자") or "") + " " if multi else ""
+        yes, no = t.get("대상_상자") is True, t.get("비대상_상자") is True
+        mark = "대상" if (yes and not no) else "비대상" if (no and not yes) else ""
+        if not mark:   # 둘 다 비었거나 둘 다 체크
+            unread.append(f"{day}체크 판독 불가".strip())
+            continue
+        marks.append(f"{day}{mark}".strip())
+        if mark == "비대상" and t.get("위험요인_작성") is True:
+            bad.append(f"{day}비대상 체크인데 위험요인·개선대책 작성됨".strip())
+    ext = ", ".join(marks) or "-"
+    if bad:
+        return make_result("위험성평가 작성", "NG", ext,
+                           " / ".join(bad) + " — 위험성평가 대상일 경우만 위험요인과 개선대책을 작성"
+                           + _AI_READ_NOTE_DOC)
+    if unread:
+        return make_result("위험성평가 작성", "NG", ext,
+                           "위험성평가 대상 여부 체크를 확인할 수 없음(" + ", ".join(unread)
+                           + ") — 대상/비대상 중 하나에 체크 필요" + _AI_READ_NOTE_DOC)
+    return make_result("위험성평가 작성", "OK", ext,
+                       "비대상은 위험요인·개선대책 공란 (대상인 경우 작성 내용은 검토하지 않음)")
+
+
+def _steel_fusion_card(reports: list, plp: bool | None) -> dict | None:
+    """작업일보 용접/융착 개소 — 관경별로 용접·융착이 맞게 적혔는지.
+    · 63(63mm·63A 등 단위 무관) = PE관 → 무조건 융착. 용접이 적혀 있으면 NG
+    · 63 외 관경은 기존관 재질로 판정
+      - 기존관 PLP: 강관 → 용접 (PLP S/T 와 기존관 용접, T/F(50A×63mm) 강관 쪽 용접). 융착이 있으면 NG
+      - 기존관 PE : PE관 → 융착 (75 등 과거 PE 규격). 용접이 있으면 NG
+      - 재질 정보 없음: 63 외 관경은 판정하지 않음 (준공정보 '기존관 PLP' 입력 필요 안내)"""
+    bad, any_row, unjudged = [], False, []
+    for rep in reports:
+        day = (rep.get("일자") or "") + " " if len(reports) > 1 else ""
+        for r in rep.get("용접융착") or []:
+            if not isinstance(r, dict):
+                continue
+            dia = str(r.get("관경") or "")
+            pair = _count_pair(r.get("금일"), dia, plp)
+            if not pair:
+                continue
+            any_row = True
+            where = f"{day}{' '.join(dia.split())} '{r.get('금일')}'"
+            if _is_pe63(dia):
+                if pair[0] > 0:
+                    bad.append(f"{where} — 63(PE관)인데 용접 {pair[0]}개소")
+            elif plp is None:
+                unjudged.append(where)
+            elif plp and pair[1] > 0:
+                bad.append(f"{where} — 기존관 PLP(강관)인데 융착 {pair[1]}개소")
+            elif not plp and pair[0] > 0:
+                bad.append(f"{where} — 기존관 PE인데 용접 {pair[0]}개소")
+    if not any_row:
+        return None
+    rule = ("63은 융착, 기존관 PLP 이면 63 외 관경(강관)은 용접" if plp
+            else "63은 융착, 기존관 PE 이면 63 외 관경도 융착" if plp is False
+            else "63은 융착")
+    if bad:
+        return make_result("작업일보 용접/융착 구분", "NG", " / ".join(bad),
+                           rule + "으로 적어야 함 — '용접/융착' 칸은 슬래시 앞이 용접, 뒤가 융착"
+                           + _AI_READ_NOTE_DOC)
+    note = rule + " — 기재 맞음"
+    if unjudged:
+        note += (" (기존관 재질 미입력으로 63 외 관경은 판정 안 함: " + ", ".join(unjudged)
+                 + " — 준공정보 '기존관 PLP' 입력 필요)")
+    return make_result("작업일보 용접/융착 구분", "OK", "-", note)
+
+
 def _calib_card(reports: list) -> tuple[dict, dict]:
     """작업일보 양식(최신 서식 1 칸 구성) + 장비 검교정 유효기간 카드."""
     form = _form_card("작업일보 양식", reports, _WORK_FORM_PARTS,
@@ -605,7 +704,7 @@ def _calib_card(reports: list) -> tuple[dict, dict]:
                              "작업일 기준 유효 (압력계·전자융착기 1년, 버트융착기 2년)")
 
 
-def _doc05_apply_rules(data: dict) -> list[dict]:
+def _doc05_apply_rules(data: dict, project_info: dict | None = None) -> list[dict]:
     """6번 서류 판정 — 유형 카드(기존과 같은 모양) + 작업일보 카드 3개.
     · 작업일보 인원 명단: '외N' 같은 이름 생략, 명단 비어 있음, 이름 수 < 금일 인원 → NG
     · 작업일보 융착 개소 / 자재내역(인원현황 아래 자재 표만): 읽은 값 표시 (다음 단계 서류 간 대조의 기준값)
@@ -626,10 +725,16 @@ def _doc05_apply_rules(data: dict) -> list[dict]:
             results.append(make_result(f"(미첨부) {t}", "NG", "", f"'{t}' 유형 파일이 식별되지 않음"))
 
     reports = [r for r in (data.get("작업일보") or []) if isinstance(r, dict)]
+    # 기존관 재질 (준공정보 '기존관 PLP' 체크 / 발주서) — 63 외 관경의 용접·융착 판정에 사용. 미입력이면 None
+    pi = project_info or {}
+    plp = bool(pi.get("plp")) if "plp" in pi else None
     if not reports:
         tbms = [t for t in (data.get("교육일지") or []) if isinstance(t, dict)]
         if tbms:
             results.append(_form_card("교육일지 양식", tbms, _TBM_FORM_PARTS))
+            risk = _risk_eval_card(tbms)
+            if risk:
+                results.append(risk)
         return results     # 작업일보 자체가 없으면 위 (미첨부) NG 로 갈음
 
     # 1. 인원 명단
@@ -673,7 +778,7 @@ def _doc05_apply_rules(data: dict) -> list[dict]:
         day_w = day_f = 0
         day_ok = False
         for r in rows:
-            pair = _count_pair(r.get("금일"), r.get("관경"))
+            pair = _count_pair(r.get("금일"), r.get("관경"), plp)
             if pair:
                 day_w += pair[0]; day_f += pair[1]; day_ok = True
         if not day_ok:   # 행을 못 읽으면 소계로 대신
@@ -686,6 +791,9 @@ def _doc05_apply_rules(data: dict) -> list[dict]:
                                    "작업일보 '용접/융착 개소' 금일 합계 (융착 데이터 대조 기준)"))
     else:
         results.append(make_result("작업일보 융착 개소", "SKIP", "-", "용접/융착 개소 칸을 읽지 못함 — 직접 확인 필요"))
+    steel = _steel_fusion_card(reports, plp)
+    if steel:
+        results.append(steel)
 
     # 3. 자재내역 — 인원현황 아래 '자재내역(구분)' 표만 대상 (배관공사 표는 보지 않음)
     mats: list[dict] = []
@@ -707,6 +815,9 @@ def _doc05_apply_rules(data: dict) -> list[dict]:
     tbms = [t for t in (data.get("교육일지") or []) if isinstance(t, dict)]
     if tbms:
         results.append(_form_card("교육일지 양식", tbms, _TBM_FORM_PARTS))
+        risk = _risk_eval_card(tbms)
+        if risk:
+            results.append(risk)
 
     results[0][_EXTRACT_KEY] = {
         "작업일보_융착": fuse if read_ok else None,
@@ -923,6 +1034,28 @@ def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> d
               _date_2or4(extracted["준공계"].get("착공일자")),
               work_days[0] if work_days else None,
               "준공계 착공일자", "작업일보 첫날")
+
+    # 융착 데이터 '공정 완료' 결과표 장수 ↔ 작업일보 융착 개소 합계 → 다르면 양쪽 NG
+    FUSE = "융착 데이터"
+    fuse_cards, work_cards = all_results.get(FUSE), all_results.get(WORK)
+    if (fuse_cards and work_cards and FUSE in extracted
+            and not all(c.get("결과") == "SKIP" for c in work_cards)):
+        slips_n = extracted[FUSE].get("공정완료_장수")
+        work_n = (extracted.get(WORK) or {}).get("작업일보_융착")
+        if work_n is None:
+            msg = "작업일보 '용접/융착 개소'의 융착 수를 읽지 못해 대조할 수 없음 — 작업일보 기재 확인 필요" + _AI_READ_NOTE_DOC
+            fuse_cards.append(make_result("작업일보 융착 개소 대조", "NG", f"공정 완료 {slips_n}장", msg))
+            work_cards.append(make_result("융착 데이터 대조", "NG", "-", msg))
+        elif slips_n == work_n:
+            fuse_cards.append(make_result("작업일보 융착 개소 대조", "OK", f"공정 완료 {slips_n}장",
+                                          f"작업일보 융착 {work_n}개소와 같음"))
+            work_cards.append(make_result("융착 데이터 대조", "OK", f"융착 {work_n}개소",
+                                          f"융착 데이터 '공정 완료' 결과표 {slips_n}장과 같음"))
+        else:
+            msg = (f"융착 데이터 '공정 완료' 결과표 {slips_n}장 ≠ 작업일보 융착 {work_n}개소"
+                   + _AI_READ_NOTE_DOC)
+            fuse_cards.append(make_result("작업일보 융착 개소 대조", "NG", f"공정 완료 {slips_n}장", msg))
+            work_cards.append(make_result("융착 데이터 대조", "NG", f"융착 {work_n}개소", msg))
 
     # 자재성적서 — ① 성적서 날짜가 착공일(준공계) 이전 ② 작업일보 자재의 성적서가 모두 있음
     #             → 어긋나면 양쪽 서류 모두 NG
@@ -1336,6 +1469,11 @@ def _doc04_apply_rules(data: dict, project_info: dict | None) -> list[dict]:
                 extra += " (입력 준공일자 없음 — 준공일 비교 생략)"
             out.append(make_result("융착 일자 확인", "OK", ext,
                                    f"결과표 {len(slips)}장 작업일이 시공일자와 일치, 준공일 이전{extra}"))
+
+    # 작업일보 융착 개소 대조용 — '공정 완료' 결과표 장수 (apply_cross_checks)
+    if slips and out:
+        out[0][_EXTRACT_KEY] = {"공정완료_장수": sum(
+            1 for r in slips if "공정완료" in "".join(str(r.get("작업결과") or "").split()))}
 
     # 3. 작업결과
     if slips:
@@ -1811,13 +1949,14 @@ def _call_gemini_multifile(prompt: str, file_parts: list[dict],
     """다중 파일을 한 번에 보내는 Gemini 호출. 429 시 재시도."""
     import google.generativeai as genai
     genai.configure(api_key=config.GEMINI_API_KEY)
-    model = genai.GenerativeModel(config.GEMINI_MODEL)
+    model_name = config.model_for(doc_id)
+    model = genai.GenerativeModel(model_name)
     content = [prompt] + file_parts
 
     for attempt in range(max_retries + 1):
         try:
             response = model.generate_content(content)
-            _record_usage(response, company, doc_id)
+            _record_usage(response, company, doc_id, model_name)
             return response.text
         except Exception as e:
             error_msg = str(e)

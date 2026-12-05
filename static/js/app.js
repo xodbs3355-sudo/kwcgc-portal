@@ -63,8 +63,29 @@ function buildReviewSteps() {
   return steps;
 }
 
+// 발주서 미첨부 → 검토 시작 막음 (서버 review() 에서도 한 번 더 막음)
+const ORDER_REQUIRED_MSG = '발주서를 먼저 첨부하세요.\n발주서가 없으면 검토를 시작할 수 없습니다.';
+function warnOrderRequired() {
+  alert(ORDER_REQUIRED_MSG);
+  const card = document.getElementById('order-card');
+  if (card) {
+    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    card.classList.add('is-active');
+  }
+}
+if (new URLSearchParams(location.search).get('need_order') === '1') {
+  history.replaceState(null, '', location.pathname);
+  setTimeout(warnOrderRequired, 50);
+}
+
 if (reviewForm && reviewOverlay) {
-  reviewForm.addEventListener('submit', () => {
+  reviewForm.addEventListener('submit', (e) => {
+    // 발주서 칩(연결 해제 × 버튼)이 없으면 미첨부
+    if (!document.getElementById('order-remove')) {
+      e.preventDefault();
+      warnOrderRequired();
+      return;
+    }
     // ── 입력값 동기 보장 (race 해결) ──
     // blur 시 fetch /project-info 가 페이지 unload 로 취소될 수 있어,
     // 검토 시작 시점에 모든 project_info 입력값을 hidden 으로 함께 전송.
