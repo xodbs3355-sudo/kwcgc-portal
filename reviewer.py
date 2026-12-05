@@ -116,9 +116,21 @@ def _build_prompt(doc_id: str, doc_name: str, project_info: dict | None) -> str:
 
     template = prompts_store.get_effective_prompt(doc_id, doc_name)
     if "{project_info}" in template:
-        return template.replace("{project_info}", info_block)
+        template = template.replace("{project_info}", info_block)
     # placeholder 없는 옛 프롬프트는 그대로 사용
-    return template
+    return _multi_page_note(doc_name) + template
+
+
+def _multi_page_note(doc_name: str) -> str:
+    """모든 서류 공통 안내 — 한 파일에 여러 장·여러 서류가 섞여 있을 수 있음 (관리자 프롬프트에도 붙음)."""
+    return (
+        "[첨부 파일 공통 안내]\n"
+        "- 첨부는 PDF·JPG·PNG 등 여러 파일일 수 있고, 한 파일에 여러 쪽이 들어 있거나 "
+        "사진·스캔 한 장에 여러 서류가 함께 담겨 있을 수 있습니다.\n"
+        "- 모든 파일·모든 쪽을 빠짐없이 확인하세요.\n"
+        f"- 「{doc_name}」에 해당하는 쪽·부분만 골라 읽고, 다른 서류의 내용은 섞지 말고 무시하세요.\n"
+        f"- 「{doc_name}」이(가) 여러 장이면 모두 반영하세요.\n\n"
+    )
 
 
 MOCK_RESULT = [
@@ -520,10 +532,83 @@ def _count_pair(raw, diameter: str) -> tuple[int, int] | None:
     return None
 
 
+# 장비 검교정 유효기간 (작업일이 교정일 + N년 되는 날부터 NG)
+_CALIB_YEARS = {"전기식압력계": 1, "전자융착기": 1, "버트융착기": 2}
+_CALIB_REQUIRED = ("전기식압력계", "전자융착기")   # 인입관 공사에 반드시 쓰는 장비 (버트융착기는 미사용이 정상)
+
+
+def _add_years(d: datetime.date, n: int) -> datetime.date:
+    try:
+        return d.replace(year=d.year + n)
+    except ValueError:            # 2월 29일 → 2월 28일
+        return d.replace(year=d.year + n, day=28)
+
+
+# 최신 양식(서식 1 작업일보 / 서식 4 교육일지)에만 있는 칸 — 하나라도 없으면 과거 양식으로 NG
+_WORK_FORM_PARTS = {"명단_열": "인원현황 '명단' 열", "부대시설물_표": "'부대시설물' 표",
+                    "장비현황_표": "'장비현황' 표"}
+_TBM_FORM_PARTS = {"교육내용_분류표": "교육내용 분류표(안전보호구·현장관리 등)",
+                   "위험성평가_대상여부": "'위험성평가 대상 여부' 체크 칸",
+                   "위험요인_개선대책": "'위험요인·개선대책' 칸",
+                   "교육및확인자": "'교육 및 확인자(관리감독자)' 서명란"}
+
+
+def _form_card(item: str, docs: list, parts: dict, extra=None) -> dict:
+    """양식 점검 카드 — 최신 양식의 칸 중 빠진 것이 있으면 NG. extra(doc) → 추가로 빠진 칸 목록."""
+    missing = []
+    for d in docs:
+        flags = d.get("양식") if isinstance(d.get("양식"), dict) else d
+        lack = [label for key, label in parts.items() if not flags.get(key)]
+        lack += (extra(d) if extra else [])
+        for x in lack:
+            if x not in missing:
+                missing.append(x)
+    if missing:
+        return make_result(item, "NG", "과거 양식",
+                           "최신 양식에 있는 칸이 없음: " + ", ".join(missing) + " — 최신 양식 사용 필요"
+                           + _AI_READ_NOTE_DOC)
+    return make_result(item, "OK", "최신 양식", "최신 양식의 칸 모두 있음")
+
+
+def _calib_card(reports: list) -> tuple[dict, dict]:
+    """작업일보 양식(최신 서식 1 칸 구성) + 장비 검교정 유효기간 카드."""
+    form = _form_card("작업일보 양식", reports, _WORK_FORM_PARTS,
+                      extra=lambda r: [] if r.get("검교정_칸") else ["'장비별 검·교정 일자' 칸"])
+    if any(not r.get("검교정_칸") for r in reports):
+        return form, make_result("장비 검교정 일자", "NG", "-", "검교정 일자 칸 없음(과거 양식)")
+    probs, oks = [], []
+    for rep in reports:
+        day = _date_2or4(rep.get("일자"))
+        rows = [r for r in (rep.get("검교정") or []) if isinstance(r, dict)]
+        for need in _CALIB_REQUIRED:
+            if not any(str(r.get("장비") or "").strip() == need and _date_2or4(r.get("교정일_원문")) for r in rows):
+                probs.append(f"{need} 교정일 기재 없음")
+        for r in rows:
+            kind = str(r.get("장비") or "").strip()
+            cal = _date_2or4(r.get("교정일_원문"))
+            years = _CALIB_YEARS.get(kind)
+            if not years or not cal:
+                continue
+            label = f"{kind} {r.get('기기번호') or ''}".strip()
+            if not day:
+                probs.append(f"{label}: 작업일을 읽지 못해 판단 불가")
+                continue
+            limit = _add_years(cal, years)
+            if day >= limit:
+                probs.append(f"{label}: 교정일 {_fmt_date(cal)} → {years}년 되는 날 {_fmt_date(limit)} 도달·경과 (작업일 {_fmt_date(day)})")
+            else:
+                oks.append(f"{label} {_fmt_date(cal)}")
+    if probs:
+        return form, make_result("장비 검교정 일자", "NG", ", ".join(oks)[:200] or "-",
+                                 " / ".join(probs) + " (기준: 압력계·전자융착기 1년, 버트융착기 2년)" + _AI_READ_NOTE_DOC)
+    return form, make_result("장비 검교정 일자", "OK", ", ".join(oks)[:200],
+                             "작업일 기준 유효 (압력계·전자융착기 1년, 버트융착기 2년)")
+
+
 def _doc05_apply_rules(data: dict) -> list[dict]:
     """6번 서류 판정 — 유형 카드(기존과 같은 모양) + 작업일보 카드 3개.
     · 작업일보 인원 명단: '외N' 같은 이름 생략, 명단 비어 있음, 이름 수 < 금일 인원 → NG
-    · 작업일보 융착 개소 / 자재내역(배관 칸의 관 포함): 읽은 값 표시 (다음 단계 서류 간 대조의 기준값)
+    · 작업일보 융착 개소 / 자재내역(인원현황 아래 자재 표만): 읽은 값 표시 (다음 단계 서류 간 대조의 기준값)
     """
     results: list[dict] = []
     norm_to_canonical = {_normalize_text(t): t for t in _DOC05_REQUIRED_TYPES}
@@ -542,6 +627,9 @@ def _doc05_apply_rules(data: dict) -> list[dict]:
 
     reports = [r for r in (data.get("작업일보") or []) if isinstance(r, dict)]
     if not reports:
+        tbms = [t for t in (data.get("교육일지") or []) if isinstance(t, dict)]
+        if tbms:
+            results.append(_form_card("교육일지 양식", tbms, _TBM_FORM_PARTS))
         return results     # 작업일보 자체가 없으면 위 (미첨부) NG 로 갈음
 
     # 1. 인원 명단
@@ -599,19 +687,9 @@ def _doc05_apply_rules(data: dict) -> list[dict]:
     else:
         results.append(make_result("작업일보 융착 개소", "SKIP", "-", "용접/융착 개소 칸을 읽지 못함 — 직접 확인 필요"))
 
-    # 3. 자재내역 (배관 칸의 관 + 자재내역 칸)
+    # 3. 자재내역 — 인원현황 아래 '자재내역(구분)' 표만 대상 (배관공사 표는 보지 않음)
     mats: list[dict] = []
     for rep in reports:
-        # 자재내역 칸에 같은 관경의 관(PIPE)이 이미 적혀 있으면 배관 칸 행은 중복이므로 제외
-        pipe_sizes = {d for m in (rep.get("자재") or []) if isinstance(m, dict)
-                      and re.search(r"PIPE|관", str(m.get("구분") or ""), re.I)
-                      for d in re.findall(r"\d+", str(m.get("구분") or ""))}
-        for r in rep.get("배관") or []:
-            size = "".join(re.findall(r"\d+", str((r or {}).get("관경") or ""))[:1]) if isinstance(r, dict) else ""
-            if size and size in pipe_sizes:
-                continue
-            if isinstance(r, dict) and str(r.get("관경") or "").strip() and r.get("금일") not in (None, 0, "", "0"):
-                mats.append({"구분": "배관 " + " ".join(str(r.get("관경")).split()), "금일": r.get("금일"), "단위": "M"})
         for r in rep.get("자재") or []:
             if isinstance(r, dict) and str(r.get("구분") or "").strip():
                 mats.append({"구분": str(r.get("구분")).strip(), "금일": r.get("금일"),
@@ -623,13 +701,167 @@ def _doc05_apply_rules(data: dict) -> list[dict]:
     else:
         results.append(make_result("작업일보 자재내역", "SKIP", "-", "자재내역 칸을 읽지 못함 — 직접 확인 필요"))
 
+    # 4·5. 작업일보 양식 + 장비 검교정 일자
+    results.extend(_calib_card(reports))
+    # 6. 교육일지 양식 (교육일지가 식별된 경우만 — 미첨부는 위 (미첨부) NG 로 갈음)
+    tbms = [t for t in (data.get("교육일지") or []) if isinstance(t, dict)]
+    if tbms:
+        results.append(_form_card("교육일지 양식", tbms, _TBM_FORM_PARTS))
+
     results[0][_EXTRACT_KEY] = {
         "작업일보_융착": fuse if read_ok else None,
         "작업일보_용접": weld if read_ok else None,
         "작업일보_자재": mats,
         "작업일보_인원": names_all,
+        "작업일보_일자": sorted(d.isoformat() for d in (_date_2or4(r.get("일자")) for r in reports) if d),
     }
     return results
+
+
+# ── doc10. 자재성적서 ─────────────────────────────────────────
+_CERT_KINDS = ("시험성적서", "자분탐상검사보고서")          # 판정·직인을 보는 성적서 종류
+_PASS_WORDS = ("합격", "양호", "적합", "이상없음", "ACCEPT", "PASS", "NOINDICATION", "OK")
+_BRANCH_TEE = "분기티(강관)"                                # 기존관 PLP — 자분탐상·도면·자격증 세트
+_BRANCH_SET = ("자분탐상검사보고서", "분기티도면", "자격증")
+
+
+def _review_doc10_combined(files: list, project_info: dict | None,
+                            company: str | None = None) -> list[dict]:
+    """자재성적서 — 하이브리드 (AI: 쪽별 추출 / Python: 판정).
+    작업일보 자재 대조·착공일 대조는 apply_cross_checks 에서."""
+    if config.USE_MOCK:
+        return MOCK_RESULT
+    if not files:
+        return [make_result("서류 첨부 여부", "NG", "미첨부", "파일이 업로드되지 않음")]
+    prompt = _build_prompt("doc10", "자재성적서", project_info)
+    file_parts = [{"mime_type": _get_mime(fn), "data": fb} for fn, fb in files]
+    try:
+        raw = _call_gemini_multifile(prompt, file_parts, company=company, doc_id="doc10")
+        data = _parse_json_object(raw)
+    except Exception as e:
+        return [make_result("AI 데이터 추출 오류", "WARN", "-", str(e)[:300])]
+    results = [make_result("서류 첨부 여부", "OK", f"{len(files)}개 파일 첨부", "첨부 확인")]
+    return results + _doc10_apply_rules(data, results[0])
+
+
+def _cert_label(pg: dict) -> str:
+    return (pg.get("자재분류") or pg.get("품명") or pg.get("종류") or "?").strip()
+
+
+def _doc10_apply_rules(data: dict, head_card: dict) -> list[dict]:
+    """자재성적서 판정 — 부정(문제) 데이터 찾기 위주.
+    · 성적서 판정: 종합 판정이 합격·양호 등이 아니거나, 부적합 항목이 있으면 NG
+    · 성적서 직인: 시험성적서·자분탐상 보고서에 직인·날인이 없으면 NG
+    대조용 값(자재분류·날짜·분기티 세트 여부)은 head_card 의 _추출 에 붙인다.
+    """
+    pages = [p for p in (data.get("쪽") or []) if isinstance(p, dict)]
+    certs = [p for p in pages if str(p.get("종류") or "").strip() in _CERT_KINDS]
+    cards: list[dict] = []
+
+    listing = ", ".join(
+        f"{_cert_label(p)}({(p.get('제조사') or '?').strip()}, {_fmt_date(_date_2or4(p.get('날짜'))) if _date_2or4(p.get('날짜')) else '날짜 미확인'})"
+        for p in certs) or "-"
+    if certs:
+        cards.append(make_result("성적서 목록", "OK", listing[:300], f"성적서 {len(certs)}장 확인"))
+    else:
+        cards.append(make_result("성적서 목록", "NG", "-", "시험성적서를 찾지 못함"))
+
+    # 판정
+    bad = []
+    for p in certs:
+        verdict = "".join(str(p.get("판정") or "").split()).upper()
+        fails = [str(x) for x in (p.get("부적합_항목") or []) if str(x).strip()]
+        if verdict and not any(w in verdict for w in _PASS_WORDS):
+            bad.append(f"{_cert_label(p)}: 판정 '{p.get('판정')}'")
+        if fails:
+            bad.append(f"{_cert_label(p)}: " + ", ".join(fails))
+    if certs:
+        if bad:
+            cards.append(make_result("성적서 판정", "NG", " / ".join(bad)[:300], "합격이 아닌 판정·항목이 있음"))
+        else:
+            cards.append(make_result("성적서 판정", "OK", "전부 합격", "불합격·부적합 항목 없음"))
+
+    # 직인
+    no_seal = [f"{_cert_label(p)}({(p.get('제조사') or '?').strip()})" for p in certs if not p.get("직인")]
+    if certs:
+        if no_seal:
+            cards.append(make_result("성적서 직인", "NG", ", ".join(no_seal)[:300], "직인·날인이 보이지 않는 성적서가 있음"))
+        else:
+            cards.append(make_result("성적서 직인", "OK", f"{len(certs)}장 직인 확인", "모든 성적서에 직인·날인 있음"))
+
+    kinds = {str(p.get("종류") or "").strip() for p in pages}
+    head_card[_EXTRACT_KEY] = {
+        "성적서": [{"분류": (p.get("자재분류") or "").strip(), "날짜": p.get("날짜"),
+                  "이름": _cert_label(p)} for p in certs],
+        "분기티세트": {k: (k in kinds) for k in _BRANCH_SET},
+    }
+    return cards
+
+
+def _classify_material(name: str, weld: int | None = None) -> str | None:
+    """작업일보 자재 품명 → 성적서 자재분류. None = 성적서 대상 아님(보호판·보호포 등).
+    weld: 작업일보 용접 개소. 'S/T' 는 E/F·mm 표기가 없어도 용접이 0이면 PE 새들로 본다
+          (강관 분기티는 용접으로 붙이므로). None(못 읽음)이면 이름만으로 판단."""
+    n = "".join(str(name or "").split()).upper()
+    if not n:
+        return None
+    if any(w in n for w in ("보호판", "보호포", "표지", "경고", "모래", "레미콘", "아스콘")):
+        return None
+    if "T/F" in n or "트랜지션" in n or "이종관" in n or "TRANSITION" in n:
+        return "T/F(이종관 이음)"
+    if "ELBOW" in n or "엘보" in n:
+        return "엘보"
+    if "SOCKET" in n or "소켓" in n or "COUPLER" in n or "커플러" in n:
+        return "소켓(커플러)"
+    if "S/T" in n or "SADDLE" in n or "새들" in n or "분기티" in n:
+        if "E/F" in n or "MM" in n or weld == 0:
+            return "새들(E/F S/T)"
+        return _BRANCH_TEE
+    if "REDUC" in n or "레듀" in n:
+        return "레듀샤"
+    if "TEE" in n or n.endswith("티"):
+        return "티"
+    if "VALVE" in n or "밸브" in n:
+        return "밸브"
+    if "PIPE" in n or "관" in n:
+        return "강관" if re.search(r"\d+A", n) else "PE관"
+    return "미분류"
+
+
+def _material_cross_cards(work_mats: list, certs: list, branch_set: dict,
+                          weld: int | None = None) -> tuple[dict, dict]:
+    """작업일보 자재 ↔ 자재성적서 대조 → (자재성적서 카드, 작업일보 카드). 빠지면 양쪽 NG."""
+    have = {c.get("분류") for c in certs if c.get("분류")}
+    need: dict[str, list[str]] = {}
+    unknown = []
+    for m in work_mats or []:
+        cat = _classify_material(m.get("구분"), weld)
+        if cat is None:
+            continue
+        if cat == "미분류":
+            unknown.append(str(m.get("구분")))
+            continue
+        need.setdefault(cat, []).append(str(m.get("구분")))
+    missing = []
+    for cat, names in need.items():
+        if cat == _BRANCH_TEE:
+            lack = [k for k in _BRANCH_SET if not (branch_set or {}).get(k)]
+            if lack:
+                missing.append(f"{'/'.join(names)} → 분기티 세트 중 {', '.join(lack)} 없음")
+        elif cat not in have:
+            missing.append(f"{'/'.join(names)} → {cat} 성적서 없음")
+    need_txt = ", ".join(need) or "-"
+    if missing:
+        msg = "작업일보 자재 중 성적서가 없는 것: " + " / ".join(missing)
+        return (make_result("작업일보 자재 대조", "NG", need_txt, msg + _AI_READ_NOTE_DOC),
+                make_result("자재성적서 대조", "NG", need_txt, msg + _AI_READ_NOTE_DOC))
+    if unknown:
+        msg = "성적서 대상인지 분류하지 못한 자재: " + ", ".join(unknown) + " — 직접 확인 필요"
+        return (make_result("작업일보 자재 대조", "WARN", need_txt, msg),
+                make_result("자재성적서 대조", "WARN", need_txt, msg))
+    msg = f"작업일보 자재({need_txt})의 성적서 모두 있음" if need else "성적서 대상 자재 없음(보호판·보호포 등만 기재)"
+    return (make_result("작업일보 자재 대조", "OK", need_txt, msg),
+            make_result("자재성적서 대조", "OK", need_txt, msg))
 
 
 _AIRTIGHT_MIN_KPA = 8.4        # 기준 시험압력 하한 (표 표기값이 이 이상이어야 함)
@@ -643,8 +875,8 @@ _EXTRACT_KEY = "_추출"   # 결과 카드에 잠시 붙여 두는 서류 간 �
 def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> None:
     """모든 서류 검토가 끝난 뒤 서류끼리 값을 대조해 카드 추가 (all_results 를 직접 수정).
 
-    · 기밀시험 시험일자 ↔ 준공계 착공일자: 같은 날이어야 함
-      → 다르면 기밀시험·준공계 양쪽 모두 NG (서류끼리 안 맞으면 양쪽 NG 원칙)
+    · 기밀시험 시험일자 ↔ 작업일보 마지막 날 / 준공계 착공일자 ↔ 작업일보 첫날: 같은 날이어야 함
+      → 다르면 양쪽 서류 모두 NG (서류끼리 안 맞으면 양쪽 NG 원칙)
     대조용 값(_추출)은 확인 후 모든 카드에서 제거한다.
     """
     extracted: dict[str, dict] = {}
@@ -653,29 +885,76 @@ def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> N
             if isinstance(c, dict) and _EXTRACT_KEY in c:
                 extracted.setdefault(name, {}).update(c.pop(_EXTRACT_KEY) or {})
 
-    airtight = all_results.get("기밀시험 데이터")
-    if airtight and "기밀시험 데이터" in extracted:
-        tdate = _date_2or4(extracted["기밀시험 데이터"].get("시험일자"))
+    WORK = "교육일지/작업일보/스케치도면"
+    work_days = [_date_2or4(d) for d in ((extracted.get(WORK) or {}).get("작업일보_일자") or [])]
+    work_days = sorted(d for d in work_days if d)
+
+    def _pair(doc_a: str, item_a: str, doc_b: str, item_b: str,
+              val_a, val_b, name_a: str, name_b: str) -> None:
+        """두 서류의 날짜가 같아야 함 → 같으면 양쪽 OK, 다르면 양쪽 NG. 하나라도 못 읽으면 doc_a 에 SKIP."""
+        cards_a, cards_b = all_results.get(doc_a), all_results.get(doc_b)
+        if not cards_a:
+            return
+        if not val_a or not val_b:
+            miss = name_a if not val_a else name_b
+            cards_a.append(make_result(item_a, "SKIP", _fmt_date(val_a) if val_a else "-",
+                                       f"{miss}을(를) 읽지 못함(미첨부·해당없음 포함) — 대조 생략"))
+            return
+        if val_a == val_b:
+            cards_a.append(make_result(item_a, "OK", _fmt_date(val_a), f"{name_b} {_fmt_date(val_b)}와 같음"))
+            if cards_b:
+                cards_b.append(make_result(item_b, "OK", _fmt_date(val_b), f"{name_a} {_fmt_date(val_a)}와 같음"))
+            return
+        msg = f"{name_a} {_fmt_date(val_a)} ≠ {name_b} {_fmt_date(val_b)}" + _AI_READ_NOTE_DOC
+        cards_a.append(make_result(item_a, "NG", _fmt_date(val_a), msg))
+        if cards_b:
+            cards_b.append(make_result(item_b, "NG", _fmt_date(val_b), msg))
+
+    # 기밀시험 시험일자 ↔ 작업일보 마지막 날 (공사가 이틀 이상이면 마지막 날 기밀시험)
+    if "기밀시험 데이터" in extracted:
+        _pair("기밀시험 데이터", "작업일보 마지막날 대조", WORK, "기밀시험 시험일자 대조",
+              _date_2or4(extracted["기밀시험 데이터"].get("시험일자")),
+              work_days[-1] if work_days else None,
+              "기밀시험 시험일자", "작업일보 마지막 날")
+    # 준공계 착공일자 ↔ 작업일보 첫날 (터파기 시작일)
+    if "준공계" in extracted:
+        _pair("준공계", "작업일보 첫날 대조", WORK, "준공계 착공일자 대조",
+              _date_2or4(extracted["준공계"].get("착공일자")),
+              work_days[0] if work_days else None,
+              "준공계 착공일자", "작업일보 첫날")
+
+    # 자재성적서 — ① 성적서 날짜가 착공일(준공계) 이전 ② 작업일보 자재의 성적서가 모두 있음
+    #             → 어긋나면 양쪽 서류 모두 NG
+    cert = all_results.get("자재성적서")
+    if cert and "자재성적서" in extracted:
+        ce = extracted["자재성적서"]
         start = _date_2or4((extracted.get("준공계") or {}).get("착공일자"))
-        done_card = None    # 준공계 쪽에 붙일 대조 카드 (두 날짜를 모두 읽었을 때만)
-        if not tdate:
-            card = make_result("착공일 대조", "SKIP", "-", "기밀시험 시험일자를 읽지 못해 착공일 대조 생략")
-        elif not start:
-            card = make_result("착공일 대조", "SKIP", _fmt_date(tdate),
-                               "준공계에서 착공일자를 읽지 못함(미첨부·해당없음 포함) — 대조 생략")
-        elif tdate == start:
-            card = make_result("착공일 대조", "OK", _fmt_date(tdate),
-                               f"시험일자가 준공계 착공일자 {_fmt_date(start)}와 같음")
-            done_card = make_result("기밀시험 시험일자 대조", "OK", _fmt_date(start),
-                                    f"착공일자가 기밀시험 시험일자 {_fmt_date(tdate)}와 같음")
+        certs = ce.get("성적서") or []
+        if certs and start:
+            late = [f"{c.get('이름')} {_fmt_date(_date_2or4(c.get('날짜')))}" for c in certs
+                    if _date_2or4(c.get("날짜")) and _date_2or4(c.get("날짜")) > start]
+            if late:
+                msg = f"착공일자 {_fmt_date(start)}보다 늦은 성적서: " + ", ".join(late) + _AI_READ_NOTE_DOC
+                cert.append(make_result("성적서 날짜(착공일 대조)", "NG", ", ".join(late)[:200], msg))
+                if all_results.get("준공계"):
+                    all_results["준공계"].append(make_result("자재성적서 날짜 대조", "NG", _fmt_date(start), msg))
+            else:
+                cert.append(make_result("성적서 날짜(착공일 대조)", "OK", f"착공일 {_fmt_date(start)}",
+                                        "모든 성적서 날짜가 착공일 이전"))
+        elif certs:
+            cert.append(make_result("성적서 날짜(착공일 대조)", "SKIP", "-",
+                                    "준공계에서 착공일자를 읽지 못함(미첨부·해당없음 포함) — 대조 생략"))
+        work = extracted.get("교육일지/작업일보/스케치도면") or {}
+        if "작업일보_자재" in work:
+            c_card, w_card = _material_cross_cards(work.get("작업일보_자재") or [], certs,
+                                                   ce.get("분기티세트") or {},
+                                                   work.get("작업일보_용접"))
+            cert.append(c_card)
+            if all_results.get("교육일지/작업일보/스케치도면"):
+                all_results["교육일지/작업일보/스케치도면"].append(w_card)
         else:
-            card = make_result("착공일 대조", "NG", _fmt_date(tdate),
-                               f"시험일자 {_fmt_date(tdate)} ≠ 준공계 착공일자 {_fmt_date(start)}" + _AI_READ_NOTE_DOC)
-            done_card = make_result("기밀시험 시험일자 대조", "NG", _fmt_date(start),
-                                    f"착공일자 {_fmt_date(start)} ≠ 기밀시험 시험일자 {_fmt_date(tdate)}" + _AI_READ_NOTE_DOC)
-        airtight.append(card)
-        if done_card is not None and all_results.get("준공계"):
-            all_results["준공계"].append(done_card)
+            cert.append(make_result("작업일보 자재 대조", "SKIP", "-",
+                                    "작업일보 자재내역을 읽지 못함(미첨부·해당없음 포함) — 대조 생략"))
 
     # 하도급 작업내역서 날짜 — 착공일(준공계) 이후 ~ 준공일 이전
     # → 벗어나면 하도급·준공계 양쪽 NG
@@ -1620,6 +1899,10 @@ def _review_document_inner(doc_id: str, doc_name: str, files: list,
     # doc04 — 융착 데이터 하이브리드 (AI 추출 + Python 룰)
     if doc_id == "doc04":
         return _review_doc04_combined(files, project_info, company=company)
+
+    # doc10 — 자재성적서 하이브리드 (멀티파일 1회 호출)
+    if doc_id == "doc10":
+        return _review_doc10_combined(files, project_info, company=company)
 
     # doc05 — 유형 식별 + 작업일보 추출 하이브리드 (멀티파일 1회 호출)
     if doc_id == "doc05":
