@@ -176,6 +176,15 @@ def _session_meta_path(sess_id: str) -> str:
     return os.path.join(SESSION_DIR, f"{sess_id}.names.json")
 
 
+def _session_results_path(sess_id: str) -> str:
+    """검토 결과 (쿠키 4KB 한도를 넘어 브라우저가 버리므로 업로드 파일과 같은 임시 폴더에 둠)."""
+    return os.path.join(SESSION_DIR, f"{sess_id}.results.json")
+
+
+def _session_paths(sess_id: str) -> tuple:
+    return (_session_file_path(sess_id), _session_meta_path(sess_id), _session_results_path(sess_id))
+
+
 # 업로드 임시 파일 자동 삭제: 마지막 사용(저장·읽기) 후 이 시간이 지나면 지운다.
 # '공사 불러오기'는 브라우저(IndexedDB)에 보관된 파일을 다시 올리므로 영향 없음.
 UPLOAD_TTL_SECONDS = 6 * 60 * 60
@@ -185,7 +194,7 @@ _last_purge_at = 0.0
 
 def _touch_session_files(sess_id: str) -> None:
     """읽을 때마다 파일의 '마지막 수정 시각'을 지금으로 갱신 → 사용 중인 세션은 지워지지 않음."""
-    for path in (_session_file_path(sess_id), _session_meta_path(sess_id)):
+    for path in _session_paths(sess_id):
         if os.path.exists(path):
             try:
                 os.utime(path, None)
@@ -207,7 +216,7 @@ def purge_old_uploads(force: bool = False) -> int:
         app.logger.warning("업로드 임시폴더 목록 읽기 실패: %s", e)
         return 0
     for name in names:
-        if not (name.endswith(".pkl") or name.endswith(".names.json")):
+        if not (name.endswith(".pkl") or name.endswith(".names.json") or name.endswith(".results.json")):
             continue
         path = os.path.join(SESSION_DIR, name)
         try:
@@ -293,10 +302,41 @@ def save_uploaded(data: dict):
     _write_file_names(sess_id, names)
 
 
+def save_results(all_results: dict) -> None:
+    """검토 결과를 서버 임시 폴더에 저장 (업로드 파일과 같은 규칙: 마지막 사용 6시간 후 자동 삭제).
+    예전처럼 쿠키(session)에 넣으면 4KB 를 넘어 브라우저가 쿠키를 버려 결과가 사라진다."""
+    sess_id = session.get("sess_id")
+    if not sess_id:
+        sess_id = secrets.token_hex(16)
+        session["sess_id"] = sess_id
+    path = _session_results_path(sess_id)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(all_results or {}, f, ensure_ascii=False)
+    os.replace(tmp, path)          # 쓰는 도중 읽혀도 반쯤 쓴 파일이 보이지 않게
+    session.pop("review_results", None)   # 예전 방식(쿠키) 잔재 제거
+
+
+def load_results() -> dict:
+    """검토 결과 읽기. 없으면 {} (예전 방식으로 쿠키에 남아 있으면 그것을 사용)."""
+    sess_id = session.get("sess_id")
+    if sess_id:
+        path = _session_results_path(sess_id)
+        if os.path.isfile(path):
+            _touch_session_files(sess_id)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    return json.load(f) or {}
+            except (OSError, json.JSONDecodeError) as e:
+                app.logger.warning("검토 결과 파일 읽기 실패(%s): %s", path, e)
+                return {}
+    return session.get("review_results") or {}
+
+
 def clear_uploaded():
     sess_id = session.pop("sess_id", None)
     if sess_id:
-        for path in (_session_file_path(sess_id), _session_meta_path(sess_id)):
+        for path in _session_paths(sess_id):
             if os.path.exists(path):
                 try:
                     os.remove(path)
@@ -656,7 +696,7 @@ def review():
         info.pop("start_date", None)
     session["project_info"] = info
 
-    session["review_results"] = all_results
+    save_results(all_results)
 
     # 채팅 컨텍스트 구축 (검토 결과 + PDF 텍스트 추출본) — In-memory 보관
     try:
@@ -713,7 +753,7 @@ def review_override():
 def result():
     if "company" not in session:
         return redirect(url_for("login"))
-    all_results = session.get("review_results")
+    all_results = load_results()
     if not all_results:
         # 시공사: 검토 결과 없으면 1번 탭으로 보냄
         # 관리자: 테스트/검수용으로 빈 상태 진입 허용
@@ -884,7 +924,7 @@ def chat_history():
 def download_pdf():
     if "company" not in session:
         return redirect(url_for("login"))
-    all_results = session.get("review_results") or {}
+    all_results = load_results()
     overrides = session.get("manual_overrides") or {}
     all_results = _apply_overrides(all_results, overrides)  # 검토자 OK 처리 반영
 
@@ -939,7 +979,7 @@ def project_export():
     """
     if "company" not in session:
         return jsonify({"ok": False, "error": "로그인이 필요합니다."}), 401
-    all_results = session.get("review_results") or {}
+    all_results = load_results()
     project_info = session.get("project_info") or {}
     name = (project_info.get("name") or "").strip()
     if not all_results or not name:
@@ -988,8 +1028,8 @@ def project_restore():
 
     # 세션 + 임시 디스크에 복원
     session["project_info"] = project_info
-    session["review_results"] = all_results
     save_uploaded(uploaded)
+    save_results(all_results)
     # skips 는 새로 default 로, 이전 OK 처리는 초기화
     session["skips"] = {d["id"]: True for d in DOCUMENTS if d.get("default_skip")}
     session.pop("manual_overrides", None)
