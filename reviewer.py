@@ -7,6 +7,7 @@ import logging
 import datetime
 import re
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 import config
@@ -505,14 +506,38 @@ def _review_doc05_combined(files: list, project_info: dict | None,
         return MOCK_RESULT
     if not files:
         return [make_result("서류 첨부 여부", "NG", "미첨부", "파일이 업로드되지 않음")]
+    from prompt_defaults import DOC05_TBM_PROMPT
     prompt = _build_prompt("doc05", "교육일지/작업일보/스케치도면", project_info)
+    tbm_prompt = _multi_page_note("안전·보건·환경 교육 및 TBM일지") + DOC05_TBM_PROMPT
     file_parts = [{"mime_type": _get_mime(fn), "data": fb} for fn, fb in files]
-    try:
-        raw = _call_gemini_multifile(prompt, file_parts, company=company, doc_id="doc05")
-        data = _parse_json_object(raw)
-    except Exception as e:
-        return [make_result("AI 데이터 추출 오류", "WARN", "-", str(e)[:300])]
-    return _doc05_apply_rules(data, project_info)
+    model = config.model_for("doc05")
+    # 두 호출을 동시에 보냄 (2026-12 시험: 평균 10~12초 → 4~6초, TBM 체크 6/6 정답)
+    #  · 본문(유형·작업일보 등): 최소 생각 — 빠름
+    #  · 교육일지 체크칸: 기본 생각 — 최소 생각은 대상/비대상 체크를 잘못 읽음
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f_main = ex.submit(_call_gemini_oai, prompt, file_parts, "minimal", model,
+                           company=company, doc_id="doc05")
+        f_tbm = ex.submit(_call_gemini_oai, tbm_prompt, file_parts, None, model,
+                          company=company, doc_id="doc05")
+        try:
+            data = _parse_json_object(f_main.result())
+        except Exception as e:
+            log.warning("doc05 본문 추출 실패: %s", e)
+            return [make_result("AI 데이터 추출 오류", "WARN", "-", str(e)[:300])]
+        tbm_err = None
+        try:
+            tbm = _parse_json_object(f_tbm.result())
+            data["교육일지"] = [t for t in (tbm.get("교육일지") or []) if isinstance(t, dict)]
+        except Exception as e:
+            # 체크칸 호출만 실패 — 본문 호출이 읽은 교육일지 값으로 대신하고 확인 필요 표시
+            log.warning("doc05 교육일지(TBM) 추출 실패 — 본문 값으로 대신: %s", e)
+            tbm_err = str(e)[:200]
+    results = _doc05_apply_rules(data, project_info)
+    if tbm_err:
+        results.append(make_result("교육일지 판독 오류", "WARN", "-",
+                                   "교육일지 위험성평가 체크칸 전용 판독에 실패해 일반 판독 값으로 대신함 — "
+                                   "교육일지 체크 직접 확인 필요 (" + tbm_err + ")"))
+    return results
 
 
 _NAME_ABBR_RE = re.compile(r"외\s*\d+|외\s*[0-9]*\s*(명|인)|등\s*\d+\s*(명|인)")
@@ -1336,6 +1361,89 @@ def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> d
                 "하도급 작업 날짜 대조", card["결과"], card["추출값"],
                 "하도급 공종별 작업내역서 작업 날짜 — " + card["비고"]))
 
+    # ── 준공도면(PDF) 대조 — 다르면 양쪽 서류 모두 NG ──────────────────
+    dwg_cards = all_results.get(_DRAWING_DOC)
+    dwg = extracted.get(_DRAWING_DOC)
+    if dwg_cards and dwg is not None:
+        d_n, basis = dwg.get("융착_수"), dwg.get("융착_기준")
+        # 1) 융착 데이터 '공정 완료' 장수·융착번호
+        fuse_cards = all_results.get(FUSE)
+        if fuse_cards and not all(c.get("결과") == "SKIP" for c in fuse_cards):
+            fx = extracted.get(FUSE) or {}
+            slips_n, slip_nos = fx.get("공정완료_장수"), fx.get("공정완료_번호")
+            lab_nos = dwg.get("라벨_번호")
+            if slips_n is None:
+                msg = "융착 데이터 '공정 완료' 결과표를 읽지 못해 대조할 수 없음" + _AI_READ_NOTE_DOC
+                dwg_cards.append(make_result("융착 데이터 대조", "NG", f"{basis} {d_n}개", msg))
+                fuse_cards.append(make_result("준공도면 융착 대조", "NG", "-", msg))
+            elif slips_n != d_n:
+                msg = f"준공도면 융착 {d_n}개({basis}) ≠ 융착 데이터 '공정 완료' 결과표 {slips_n}장" + _AI_READ_NOTE_DOC
+                dwg_cards.append(make_result("융착 데이터 대조", "NG", f"{basis} {d_n}개", msg))
+                fuse_cards.append(make_result("준공도면 융착 대조", "NG", f"공정 완료 {slips_n}장", msg))
+            elif lab_nos is not None and slip_nos and None not in slip_nos and None not in lab_nos \
+                    and sorted(lab_nos) != sorted(slip_nos):
+                # 번호 대조 — 도면 라벨을 글자층에서 직접 읽은 경우만 (D05 → 5 ↔ 결과표 0005 → 5)
+                only_d = sorted((Counter(lab_nos) - Counter(slip_nos)).elements())
+                only_s = sorted((Counter(slip_nos) - Counter(lab_nos)).elements())
+                msg = (f"융착번호 불일치 — 도면에만 있는 번호 {only_d or '-'} / 결과표에만 있는 번호 {only_s or '-'}"
+                       " (도면 라벨 숫자 ↔ 결과표 융착번호)" + _AI_READ_NOTE_DOC)
+                dwg_cards.append(make_result("융착 데이터 대조", "NG", f"{basis} {d_n}개", msg))
+                fuse_cards.append(make_result("준공도면 융착 대조", "NG", f"공정 완료 {slips_n}장", msg))
+            else:
+                extra = " · 융착번호도 일치" if lab_nos is not None and slip_nos and None not in slip_nos else ""
+                dwg_cards.append(make_result("융착 데이터 대조", "OK", f"{basis} {d_n}개",
+                                             f"융착 데이터 '공정 완료' 결과표 {slips_n}장과 같음{extra}"))
+                fuse_cards.append(make_result("준공도면 융착 대조", "OK", f"공정 완료 {slips_n}장",
+                                              f"준공도면 융착 {d_n}개와 같음{extra}"))
+        # 2) 작업일보 융착 개소 합계
+        work_cards = all_results.get(WORK)
+        if work_cards and not all(c.get("결과") == "SKIP" for c in work_cards):
+            work_n = (extracted.get(WORK) or {}).get("작업일보_융착")
+            if work_n is None:
+                msg = "작업일보 '용접/융착 개소'의 융착 수를 읽지 못해 대조할 수 없음" + _AI_READ_NOTE_DOC
+                dwg_cards.append(make_result("작업일보 융착 대조", "NG", f"{basis} {d_n}개", msg))
+                work_cards.append(make_result("준공도면 융착 대조", "NG", "-", msg))
+            elif work_n == d_n:
+                dwg_cards.append(make_result("작업일보 융착 대조", "OK", f"{basis} {d_n}개",
+                                             f"작업일보 융착 {work_n}개소와 같음"))
+                work_cards.append(make_result("준공도면 융착 대조", "OK", f"융착 {work_n}개소",
+                                              f"준공도면 융착 {d_n}개({basis})와 같음"))
+            else:
+                msg = f"준공도면 융착 {d_n}개({basis}) ≠ 작업일보 융착 {work_n}개소" + _AI_READ_NOTE_DOC
+                dwg_cards.append(make_result("작업일보 융착 대조", "NG", f"{basis} {d_n}개", msg))
+                work_cards.append(make_result("준공도면 융착 대조", "NG", f"융착 {work_n}개소", msg))
+            # 3) 시공일자 — 작업일보 작업일 범위(첫날~마지막날) 안이면 OK
+            sday = _date_2or4(dwg.get("시공일자"))
+            if not sday or not work_days:
+                miss = "준공도면 시공일자" if not sday else "작업일보 작업일"
+                dwg_cards.append(make_result("작업일보 시공일자 대조", "SKIP", _fmt_date(sday),
+                                             f"{miss}을(를) 읽지 못함 — 대조 생략"))
+            elif work_days[0] <= sday <= work_days[-1]:
+                rng = f"{_fmt_date(work_days[0])}~{_fmt_date(work_days[-1])}"
+                dwg_cards.append(make_result("작업일보 시공일자 대조", "OK", _fmt_date(sday), f"작업일보 작업일 {rng} 안"))
+                work_cards.append(make_result("준공도면 시공일자 대조", "OK", rng,
+                                              f"준공도면 시공일자 {_fmt_date(sday)}가 작업일 범위 안"))
+            else:
+                rng = f"{_fmt_date(work_days[0])}~{_fmt_date(work_days[-1])}"
+                msg = f"준공도면 시공일자 {_fmt_date(sday)}가 작업일보 작업일 {rng} 밖" + _AI_READ_NOTE_DOC
+                dwg_cards.append(make_result("작업일보 시공일자 대조", "NG", _fmt_date(sday), msg))
+                work_cards.append(make_result("준공도면 시공일자 대조", "NG", rng, msg))
+        # 4) 저심도 → 저심도배관현황 첨부 필요 (해당없음·미첨부면 NG)
+        shallow = dwg.get("저심도")
+        if shallow:
+            low_cards = all_results.get("저심도배관현황") or []
+            attached = any(c.get("항목") == "서류 첨부 여부" and c.get("결과") in ("OK", "WARN") for c in low_cards)
+            depth_txt = ", ".join(f"{x:g}m" for x in shallow)
+            for c in dwg_cards:
+                if c.get("항목") == "심도 확인":
+                    if attached:
+                        c["결과"] = "OK"
+                        c["비고"] = f"저심도 {depth_txt} — 저심도배관현황 첨부 확인 (공사지원담당자 별도 검토)"
+                    else:
+                        c["결과"] = "NG"
+                        c["비고"] = (f"저심도 {depth_txt} (0.6m 미만) — 저심도배관현황을 첨부하세요"
+                                    " (현재 해당없음 또는 미첨부)" + _AI_READ_NOTE_DOC)
+
     return extracted
 
 
@@ -1705,8 +1813,12 @@ def _doc04_apply_rules(data: dict, project_info: dict | None) -> list[dict]:
 
     # 작업일보 융착 개소 대조용 — '공정 완료' 결과표 장수 (apply_cross_checks)
     if slips and out:
-        out[0][_EXTRACT_KEY] = {"공정완료_장수": sum(
-            1 for r in slips if "공정완료" in "".join(str(r.get("작업결과") or "").split()))}
+        done_slips = [r for r in slips if "공정완료" in "".join(str(r.get("작업결과") or "").split())]
+        nums = []   # 준공도면 융착번호 대조용 — '공정 완료' 결과표의 융착번호 숫자 (0005 → 5)
+        for r in done_slips:
+            m = re.search(r"\d+", str(r.get("융착번호") or ""))
+            nums.append(int(m.group(0)) if m else None)
+        out[0][_EXTRACT_KEY] = {"공정완료_장수": len(done_slips), "공정완료_번호": nums}
 
     # 3. 작업결과
     if slips:
@@ -2201,11 +2313,72 @@ def _call_gemini_multifile(prompt: str, file_parts: list[dict],
             raise
 
 
+_OAI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+
+
+def _call_gemini_oai(prompt: str, file_parts: list[dict], effort: str | None,
+                     model_name: str, max_retries: int = 1, timeout: int = 110,
+                     company: str | None = None, doc_id: str | None = None) -> str:
+    """Gemini 'OpenAI 호환' 주소로 호출 — 생각 수준(reasoning_effort)을 정할 수 있는 경로.
+
+    지금 쓰는 google-generativeai 0.8.6 에는 생각 수준 설정 항목이 없어(설정 항목 목록 확인),
+    생각 수준을 바꿔야 하는 호출만 이 함수로 보낸다. effort=None 이면 모델 기본 생각.
+    · 파일은 data URL(base64)로 함께 보냄 (PDF 도 같은 방식 — 2026-12 시험으로 동작 확인)
+    · 429(쿼터 초과)면 1회 재시도, 그 밖의 오류는 그대로 올려 보냄
+    · 토큰 기록: OpenAI 호환 응답의 completion_tokens 에는 생각 토큰이 빠져 있어
+      (total - prompt) 를 출력 토큰으로 기록 (2026-12 응답 숫자로 확인)
+    """
+    import base64
+    import urllib.error
+    import urllib.request
+
+    parts: list[dict] = [{"type": "text", "text": prompt}]
+    for p in file_parts:
+        b64 = base64.b64encode(p["data"]).decode()
+        parts.append({"type": "image_url",
+                      "image_url": {"url": f"data:{p['mime_type']};base64,{b64}"}})
+    body = {"model": model_name, "messages": [{"role": "user", "content": parts}]}
+    if effort:
+        body["reasoning_effort"] = effort
+    data = json.dumps(body).encode()
+    headers = {"Content-Type": "application/json",
+               "Authorization": f"Bearer {config.GEMINI_API_KEY}"}
+
+    for attempt in range(max_retries + 1):
+        try:
+            req = urllib.request.Request(_OAI_URL, data=data, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                r = json.load(resp)
+            break
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")[:300]
+            if e.code == 429 and attempt < max_retries:
+                m = re.search(r"retry.{0,20}?(\d+)\s*s", detail)
+                wait_sec = (int(m.group(1)) + 2) if m else 60
+                log.warning("Gemini 429(%s) — %s초 뒤 재시도", doc_id, wait_sec)
+                time.sleep(min(wait_sec, 90))
+                continue
+            raise RuntimeError(f"Gemini 오류 {e.code}: {detail}") from e
+
+    if company and doc_id:
+        try:
+            u = r.get("usage") or {}
+            pt = int(u.get("prompt_tokens") or 0)
+            ct = max(int(u.get("total_tokens") or 0) - pt, int(u.get("completion_tokens") or 0))
+            usage_store.record(company, doc_id, pt, ct, model=model_name)
+        except Exception as e:
+            log.warning("사용량 기록 실패(%s): %s", doc_id, e)
+    try:
+        return r["choices"][0]["message"]["content"] or ""
+    except (KeyError, IndexError, TypeError) as e:
+        raise RuntimeError(f"Gemini 응답 형식 이상: {str(r)[:200]}") from e
+
+
 # ── 서류 전체 검토 (여러 파일) ────────────────────────────────────
 # AI 판독 안내를 붙이지 않는 카드 — 서류를 '읽은 값'과 무관한 결과
 _NO_READ_NOTE_ITEMS = ("서류 첨부 여부", "AI 데이터 추출 오류", "AI 검토 오류", "해당없음 처리")
 # 기록지 문구(_AI_READ_NOTE)를 이미 자체적으로 붙이는 서류
-_OWN_READ_NOTE_DOCS = ("doc03", "doc04")
+_OWN_READ_NOTE_DOCS = ("doc03", "doc04", "doc11")
 
 
 def _add_read_note(cards: list, note: str) -> list:
@@ -2221,6 +2394,221 @@ def _add_read_note(cards: list, note: str) -> list:
             continue
         c["비고"] = (memo + note) if memo else note.strip()
     return cards
+
+
+# ── doc11. 준공도면(PDF) ──────────────────────────────────────────
+_DRAWING_DOC = "준공도면(PDF)"
+_SHALLOW_M = 0.6        # 이 깊이 미만이면 저심도 → 저심도배관현황 필요
+_AI_READ_NOTE_DWG = (" ※ AI가 도면에서 읽은 값입니다. 도면과 다르면 '시공관리자 확인(OK 처리)'으로 처리하세요.")
+
+
+def _num(v) -> float | None:
+    try:
+        return float(str(v).replace(",", "").replace("m", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _review_doc11_combined(files: list, project_info: dict | None,
+                           company: str | None = None) -> list[dict]:
+    """준공도면(PDF) — 하이브리드. 도면 파일마다 AI 추출(Flash·최소 생각)을 동시에 호출하고,
+    융착번호 라벨은 PDF 글자층·주석에서 직접 읽어(drawing_pdf) 우선 사용. 판정은 _doc11_apply_rules."""
+    import drawing_pdf
+    if config.USE_MOCK:
+        return MOCK_RESULT
+    if not files:
+        return [make_result("서류 첨부 여부", "NG", "미첨부", "준공도면은 필수 서류 — PDF 를 첨부하세요")]
+    prompt = _build_prompt("doc11", _DRAWING_DOC, project_info)
+    model = config.model_for("doc11")
+
+    def _one(fn_fb):
+        fn, fb = fn_fb
+        raw = _call_gemini_oai(prompt, [{"mime_type": "application/pdf", "data": fb}], "minimal",
+                               model, company=company, doc_id="doc11")
+        return _parse_json_object(raw)
+
+    per_file = []
+    with ThreadPoolExecutor(max_workers=min(len(files), 4)) as ex:
+        futs = [(fn, fb, ex.submit(_one, (fn, fb))) for fn, fb in files]
+        for fn, fb, fut in futs:
+            try:
+                data = fut.result()
+            except Exception as e:
+                log.warning("준공도면 AI 추출 실패(%s): %s", fn, e)
+                return [make_result("AI 데이터 추출 오류", "WARN", fn, str(e)[:300])]
+            per_file.append({"파일": fn, "data": data,
+                             "라벨_직접": drawing_pdf.extract_labels(fb),
+                             "쪽수": _pdf_page_count(fb)})
+    return _doc11_apply_rules(per_file, project_info)
+
+
+def _pdf_page_count(b: bytes) -> int | None:
+    try:
+        from pypdf import PdfReader
+        return len(PdfReader(io.BytesIO(b)).pages)
+    except Exception as e:
+        log.warning("PDF 쪽수 확인 실패: %s", e)
+        return None
+
+
+def _doc11_apply_rules(per_file: list, project_info: dict | None) -> list[dict]:
+    """준공도면 판정. per_file = [{"파일", "data"(AI 추출), "라벨_직접"(list|None), "쪽수"}].
+    여러 파일이면 표제란은 첫 파일 기준(파일끼리 다르면 함께 표시), 연장·심도·라벨·개수표는 합침.
+    서류 간 대조(융착 데이터·작업일보·저심도배관현황)는 apply_cross_checks 에서."""
+    pi = project_info or {}
+    order = pi.get("order") or {}
+    out: list[dict] = []
+
+    pages = sum(f["쪽수"] or 0 for f in per_file)
+    names = ", ".join(f["파일"] for f in per_file)
+    out.append(make_result("서류 첨부 여부", "OK", f"{len(per_file)}개 파일 · {pages}쪽"[:300], names[:300]))
+
+    heads = [(f["data"].get("표제란") or {}) for f in per_file]
+    head = heads[0] if heads else {}
+
+    # 공사명
+    st, note = _project_name_match(pi.get("name") or "", head.get("공사명") or "")
+    out.append(make_result("공사명 확인", st, (head.get("공사명") or "-").strip(),
+                           note + (_AI_READ_NOTE_DWG if st == "NG" else "")))
+
+    # 업체명 — 발주서 업체 핵심 두 글자(예: '국도')가 표제란 시공업체에 있어야 함
+    vendor = (head.get("시공업체") or "").strip()
+    core = _company_core(order.get("company") or "")
+    if not core:
+        out.append(make_result("업체명 확인", "SKIP", vendor or "-", "발주서 업체명 없음 — 비교 생략"))
+    elif not vendor or vendor == "기타":
+        out.append(make_result("업체명 확인", "NG", vendor or "-",
+                               f"표제란 시공업체를 확인할 수 없음 (발주서 '{order.get('company')}')" + _AI_READ_NOTE_DWG))
+    elif core in "".join(vendor.split()):
+        out.append(make_result("업체명 확인", "OK", vendor, f"발주서 업체 '{order.get('company')}'와 일치"))
+    else:
+        out.append(make_result("업체명 확인", "NG", vendor,
+                               f"업체 불일치: 발주서 '{order.get('company')}' / 도면 '{vendor}'" + _AI_READ_NOTE_DWG))
+
+    # 공사번호 — 표제란 ↔ 발주서
+    def _pno(v):
+        return re.sub(r"\s+", "", str(v or "")).upper()
+    d_no, o_no = _pno(head.get("공사번호")), _pno(order.get("project_no"))
+    if not o_no:
+        out.append(make_result("공사번호 확인", "SKIP", d_no or "-", "발주서 공사번호 없음 — 비교 생략"))
+    elif not d_no:
+        out.append(make_result("공사번호 확인", "NG", "-", "표제란 공사번호를 읽지 못함" + _AI_READ_NOTE_DWG))
+    elif d_no == o_no:
+        out.append(make_result("공사번호 확인", "OK", d_no, "발주서 공사번호와 같음"))
+    else:
+        out.append(make_result("공사번호 확인", "NG", d_no,
+                               f"표제란 공사번호 {d_no} ≠ 발주서 공사번호 {o_no} — 도면 표제란 수정 필요"
+                               + _AI_READ_NOTE_DWG))
+
+    # 준공연장 — 연장표 합계 ↔ 입력 준공연장 (0.1m 단위까지 같으면 OK)
+    total, parts = 0.0, []
+    for f in per_file:
+        d = f["data"]
+        t = _num(d.get("연장_합계_m"))
+        if t is None:
+            rows = [_num(r.get("연장_m")) for r in (d.get("연장표") or []) if isinstance(r, dict)]
+            rows = [x for x in rows if x is not None]
+            t = sum(rows) if rows else None
+        if t is not None:
+            parts.append(t)
+    inp = _num(pi.get("extension"))
+    if not parts:
+        out.append(make_result("준공연장 확인", "NG", "-", "도면 연장표 합계를 읽지 못함" + _AI_READ_NOTE_DWG))
+    else:
+        total = round(sum(parts), 2)
+        if inp is None:
+            out.append(make_result("준공연장 확인", "SKIP", f"{total:g}m", "준공연장 미입력 — 비교 생략"))
+        elif abs(total - inp) < 0.05:
+            out.append(make_result("준공연장 확인", "OK", f"{total:g}m", f"입력 준공연장 {inp:g}m와 같음"))
+        else:
+            out.append(make_result("준공연장 확인", "NG", f"{total:g}m",
+                                   f"도면 연장 합계 {total:g}m ≠ 입력 준공연장 {inp:g}m" + _AI_READ_NOTE_DWG))
+
+    # 심도 — 0.6m 미만이면 저심도 (저심도배관현황 첨부 여부는 서류 간 대조에서 최종 판정)
+    depths = [x for f in per_file for x in (_num(v) for v in (f["data"].get("심도") or [])) if x is not None]
+    shallow = sorted(x for x in depths if x < _SHALLOW_M)
+    dtxt = ", ".join(f"{x:g}m" for x in depths) or "-"
+    if not depths:
+        out.append(make_result("심도 확인", "NG", "-", "입체도 심도(G.L→배관 깊이)를 읽지 못함" + _AI_READ_NOTE_DWG))
+        shallow_info = None
+    elif shallow:
+        out.append(make_result("심도 확인", "WARN", dtxt,
+                               f"저심도 {', '.join(f'{x:g}m' for x in shallow)} (0.6m 미만) — 저심도배관현황 필요"))
+        shallow_info = shallow
+    else:
+        out.append(make_result("심도 확인", "OK", dtxt, "모두 0.6m 이상"))
+        shallow_info = []
+
+    # 융착번호 — 글자층에서 직접 읽은 값 우선 (모든 파일에서 읽혔을 때만), 아니면 AI 값
+    direct = all(f["라벨_직접"] is not None for f in per_file)
+    if direct:
+        labels = [x for f in per_file for x in f["라벨_직접"]]
+        src = "도면 글자 직접 판독"
+    else:
+        labels = [re.sub(r"^E\s*/\s*F\s*", "", str(x)).strip()
+                  for f in per_file for x in (f["data"].get("융착점") or [])]
+        labels = [x for x in labels if x]
+        src = "AI 판독"
+    cnt = {}
+    for x in labels:
+        cnt[x] = cnt.get(x, 0) + 1
+    dups = [f"{k} ×{v}" for k, v in cnt.items() if v > 1]
+    lab_txt = ", ".join(labels) or "-"
+    if dups:
+        out.append(make_result("융착번호 확인", "NG", lab_txt[:300],
+                               f"[준공도면] 융착번호 중복 — 입체도의 융착점 번호가 중복되어 있습니다 ({', '.join(dups)}). "
+                               "융착점마다 서로 다른 번호(예: EA1, EA2, EA3…)를 붙이고, "
+                               "융착 데이터 결과표 순서와 맞게 다시 작성해 첨부하세요."))
+    elif labels:
+        out.append(make_result("융착번호 확인", "OK", lab_txt[:300], f"융착점 {len(labels)}개, 중복 없음 ({src})"))
+    else:
+        out.append(make_result("융착번호 확인", "WARN", "-", "입체도 융착번호를 찾지 못함 — 융착이 없는 공사인지 확인 필요"))
+
+    # 개수표 — EF 행 합계 = 소계, 입체도 융착번호 수 = 개수표 EF
+    tables = [f["data"].get("개수표") for f in per_file if isinstance(f["data"].get("개수표"), dict)]
+    ef_total = None
+    if not tables:
+        out.append(make_result("개수표 확인", "OK", "개수표 없음",
+                               f"개수표 없는 도면 — 융착 수는 입체도 융착번호 {len(labels)}개 기준"))
+    else:
+        rows_sum, sub_sum, probs = 0, 0, []
+        sub_ok = True
+        for t in tables:
+            rs = sum(int(_num(r.get("EF")) or 0) for r in (t.get("행") or []) if isinstance(r, dict))
+            sv = _num((t.get("소계") or {}).get("EF"))
+            rows_sum += rs
+            if sv is None:
+                sub_ok = False
+            else:
+                sub_sum += int(sv)
+                if int(sv) != rs:
+                    probs.append(f"EF 행 합계 {rs} ≠ 소계 {int(sv)}")
+        ef_total = rows_sum
+        ext = f"EF {rows_sum}" + (f" (소계 {sub_sum})" if sub_ok else "")
+        if probs:
+            out.append(make_result("개수표 확인", "NG", ext,
+                                   "개수표 " + " / ".join(probs) + " — 도면 개수표 수정 필요" + _AI_READ_NOTE_DWG))
+        elif labels and rows_sum != len(labels):
+            out.append(make_result("개수표 확인", "NG", ext,
+                                   f"개수표 EF {rows_sum}개 ≠ 입체도 융착번호 {len(labels)}개 — 도면 수정 필요"
+                                   + _AI_READ_NOTE_DWG))
+        else:
+            out.append(make_result("개수표 확인", "OK", ext, "EF 행 합계·소계·입체도 융착번호 수 일치"))
+
+    fuse_n = ef_total if ef_total is not None else len(labels)
+    out[0][_EXTRACT_KEY] = {
+        "융착_수": fuse_n,
+        "융착_기준": "개수표 EF" if ef_total is not None else "입체도 융착번호",
+        "라벨_번호": [drawing_pdf_label_no(x) for x in labels] if direct else None,
+        "시공일자": head.get("시공일자"),
+        "저심도": shallow_info,
+    }
+    return out
+
+
+def drawing_pdf_label_no(label: str) -> int | None:
+    m = re.search(r"(\d+)$", label or "")
+    return int(m.group(1)) if m else None
 
 
 def review_document(doc_id: str, doc_name: str, files: list,
@@ -2302,6 +2690,8 @@ def _review_document_inner(doc_id: str, doc_name: str, files: list,
         return _review_doc10_combined(files, project_info, company=company)
 
     # doc09 — 화재위험작업허가서 하이브리드 (멀티파일 1회 호출)
+    if doc_id == "doc11":
+        return _review_doc11_combined(files, project_info, company)
     if doc_id == "doc09":
         return _review_doc09_combined(files, project_info, company=company)
 
