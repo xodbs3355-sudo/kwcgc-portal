@@ -32,6 +32,7 @@ function abortReview() {
 // 서류별 검토 항목 — 회색 안내 텍스트 순환용 (시각 효과)
 // 실제 검토는 백엔드에서 병렬 처리되며, 이 목록은 사용자 체감용 progress.
 const REVIEW_FLOW = {
+  doc11: { name: "준공도면(PDF)", items: ["서류 첨부 여부", "공사명 확인", "업체명 확인", "공사번호 확인", "준공연장 확인", "심도 확인", "융착번호 확인", "개수표 확인", "융착 데이터 대조", "작업일보 융착 대조", "작업일보 시공일자 대조"] },
   doc01: { name: "준공계", items: ["서류 첨부 여부", "공사명 확인", "준공일자 확인", "준공금액 확인", "업체명 확인", "대표이사 직인", "작업일보 첫날 대조", "하도급 작업 날짜 대조", "자재성적서 날짜 대조"] },
   doc02: { name: "하도급 공종별 작업내역서", items: ["서류 첨부 여부", "공공측량 품명", "단위·수량", "공공측량 단가", "타 용역 기재 여부", "작업 날짜"] },
   doc03: { name: "기밀시험 데이터", items: ["서류 첨부 여부", "공사명 확인", "기준 시험압력", "시험일자 확인", "압력 유지 확인", "시험 시간 확인", "작업일보 마지막날 대조"] },
@@ -43,7 +44,7 @@ const REVIEW_FLOW = {
   doc07: { name: "저심도배관현황", items: ["서류 첨부 여부"] },
   doc08: { name: "기타서류", items: ["서류 첨부 여부"] }
 };
-const DOC_ORDER = ["doc01", "doc02", "doc03", "doc04", "doc10", "doc05", "doc06", "doc09", "doc07", "doc08"];
+const DOC_ORDER = ["doc11", "doc01", "doc02", "doc03", "doc04", "doc10", "doc05", "doc06", "doc09", "doc07", "doc08"];
 
 function buildReviewSteps() {
   // 해당없음 체크된 서류는 제외
@@ -73,6 +74,21 @@ function warnOrderRequired() {
     card.classList.add('is-active');
   }
 }
+// 준공도면(필수) 미첨부 → 검토 시작 막음 (서버 review() 에서도 한 번 더 막음)
+const DRAWING_DOC_ID = 'doc11';
+function hasDrawing() {
+  const box = document.querySelector(`[data-chips-for="${DRAWING_DOC_ID}"]`);
+  return !!(box && box.querySelector('.file-chip:not(.file-chip-pending)'));
+}
+function warnDrawingRequired() {
+  alert('준공도면(PDF)을 첨부하세요.\n준공도면은 필수 서류이며, 없으면 검토를 시작할 수 없습니다.');
+  const row = document.querySelector(`tr[data-doc-id="${DRAWING_DOC_ID}"]`);
+  if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+if (new URLSearchParams(location.search).get('need_drawing') === '1') {
+  history.replaceState(null, '', location.pathname);
+  setTimeout(warnDrawingRequired, 50);
+}
 if (new URLSearchParams(location.search).get('need_order') === '1') {
   history.replaceState(null, '', location.pathname);
   setTimeout(warnOrderRequired, 50);
@@ -84,6 +100,11 @@ if (reviewForm && reviewOverlay) {
     if (!document.getElementById('order-remove')) {
       e.preventDefault();
       warnOrderRequired();
+      return;
+    }
+    if (!hasDrawing()) {
+      e.preventDefault();
+      warnDrawingRequired();
       return;
     }
     // ── 입력값 동기 보장 (race 해결) ──
@@ -173,6 +194,13 @@ document.querySelectorAll('.file-input').forEach(input => {
   input.addEventListener('change', triggerWarmup, { once: true });
 });
 
+// 서버가 받지 않은 파일(준공도면 검사 — DWG To PDF 아님·세로 방향 등)과 사유를 알림
+function alertRejected(rejected) {
+  if (!rejected || !rejected.length) return;
+  alert('첨부하지 않은 파일이 있습니다.\n\n' +
+        rejected.map(r => `■ ${r.name}\n${r.reason}`).join('\n\n'));
+}
+
 // ── 파일 업로드 (AJAX) ───────────────────────────────────────────
 // Upload 버튼·드래그앤드롭 공용 — 서류 행(docId)에 파일 첨부
 async function uploadDocFiles(docId, files) {
@@ -190,6 +218,7 @@ async function uploadDocFiles(docId, files) {
     const data = await res.json();
     if (data.ok) {
       renderChips(docId, data.files);
+      alertRejected(data.rejected);
     } else {
       alert('업로드 실패: ' + (data.error || '알 수 없는 오류'));
       removePendingChips(docId);
@@ -450,6 +479,7 @@ document.addEventListener('paste', async (e) => {
     const data = await res.json();
     if (data.ok) {
       renderChips(activeDocId, data.files);
+      alertRejected(data.rejected);
     } else {
       alert('업로드 실패: ' + (data.error || '알 수 없는 오류'));
       removePendingChips(activeDocId);

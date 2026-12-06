@@ -27,7 +27,10 @@ import usage_store
 import chat
 import share_store
 import order_parser
+import drawing_pdf
 from documents import DOCUMENTS
+
+DRAWING_DOC_ID = "doc11"   # 준공도면(PDF) — 필수 서류, 통합 PDF 출력에서 제외 (SRM 에 별도 제출)
 
 
 def _is_admin() -> bool:
@@ -363,19 +366,28 @@ def upload_file(doc_id: str):
     files = request.files.getlist("files")
     uploaded = load_uploaded()
     existing = uploaded.get(doc_id, [])
+    rejected = []   # 받지 않은 파일과 사유 (준공도면 검사) — 화면에서 알림으로 표시
     for f in files:
         if not f or not f.filename:
             continue
         ext = f.filename.rsplit(".", 1)[-1].lower() if "." in f.filename else ""
         if ext not in ("pdf", "jpg", "jpeg", "png"):
             continue
-        existing.append((f.filename, f.read()))
+        data = f.read()
+        if doc_id == DRAWING_DOC_ID:
+            reason = drawing_pdf.check_upload(f.filename, data)
+            if reason:
+                app.logger.warning("준공도면 첨부 거부(%s): %s", f.filename, reason[:80])
+                rejected.append({"name": f.filename, "reason": reason})
+                continue
+        existing.append((f.filename, data))
     uploaded[doc_id] = existing
     save_uploaded(uploaded)
 
     return jsonify({
         "ok": True,
         "files": [name for name, _b in existing],
+        "rejected": rejected,
     })
 
 
@@ -411,7 +423,8 @@ def save_skip(doc_id: str):
     if "company" not in session:
         return jsonify({"ok": False}), 401
     skips = session.get("skips", {})
-    skips[doc_id] = (request.form.get("skip") == "true")
+    # 준공도면은 필수 서류 — 해당없음 처리 불가
+    skips[doc_id] = (request.form.get("skip") == "true") and doc_id != DRAWING_DOC_ID
     session["skips"] = skips
     return jsonify({"ok": True})
 
@@ -524,7 +537,11 @@ def review():
         return redirect(url_for("index", need_order=1))
 
     uploaded = load_uploaded()
-    skips = session.get("skips", {})
+    # 준공도면 미첨부 → 검토하지 않음 (필수 서류 · 융착·연장·심도 대조 기준) — 화면에서도 먼저 막음
+    if not uploaded.get(DRAWING_DOC_ID):
+        return redirect(url_for("index", need_drawing=1))
+    skips = dict(session.get("skips", {}))
+    skips.pop(DRAWING_DOC_ID, None)
     project_info = session.get("project_info", {})
     company = session.get("company", "")
 
@@ -555,10 +572,21 @@ def review():
     # 단, 산안비 서류(doc06)를 먼저 검토하고 그 결과가 나온 뒤에 준공계(doc01)를 검토한다.
     # (산안비 인정금액이 준공금액 대조에 쓰이므로 — 인정금액 반영 로직은 후속 작업)
     # 나머지 서류는 doc06 과 동시에 진행되므로, 늘어나는 시간은 doc01 검토 시간만큼이다.
+    # 서류별 검토 소요시간(초) — 검토 1건마다 서버 로그에 한 줄 남김 (개발자 확인용, 화면 미표시)
+    review_t0 = time.perf_counter()
+    doc_secs: dict[str, float] = {}
+
     if jobs:
+        def _timed_review(did, name, files, *args):
+            t0 = time.perf_counter()
+            try:
+                return reviewer.review_document(did, name, files, *args)
+            finally:
+                doc_secs[name] = time.perf_counter() - t0
+
         def _submit(executor, did, name, files):
             return executor.submit(
-                reviewer.review_document, did, name, files, project_info, company,
+                _timed_review, did, name, files, project_info, company,
                 final_cost if did == "doc01" else None,
                 final_cost_meta if did == "doc01" else None,
             )
@@ -584,6 +612,15 @@ def review():
                 futures[_submit(executor, *doc01_job)] = doc01_job[1]
             for future, name in futures.items():
                 all_results[name] = future.result()
+
+    # 검토시간 로그 — Railway 로그(Deploy Logs)에서 "[검토시간]" 으로 검색해 확인
+    try:
+        parts = ", ".join(f"{n} {s:.1f}s" for n, s in
+                          sorted(doc_secs.items(), key=lambda kv: -kv[1]))
+        print(f"[검토시간] 전체 {time.perf_counter() - review_t0:.1f}s | {company} | "
+              f"{project_info.get('name', '')} | {parts}", flush=True)
+    except Exception as e:
+        app.logger.warning("검토시간 로그 기록 실패: %s", e)
 
     # 서류 간 대조 (예: 기밀시험 시험일자 ↔ 준공계 착공일자) — 모든 서류 검토 후 1회
     extracted = {}
@@ -861,8 +898,9 @@ def download_pdf():
         except Exception as e:
             app.logger.warning("QR 공유 결과 저장 실패 — QR 없이 PDF 출력: %s", e)
 
+    # 준공도면은 SRM 포털에 따로 제출하므로 통합 PDF 에서 제외 (검토 결과만 업체에 전달)
     pdf_bytes = output.merge_attachments_to_pdf(
-        uploaded, DOCUMENTS,
+        uploaded, [d for d in DOCUMENTS if d["id"] != DRAWING_DOC_ID],
         share_url=share_url,
         project_name=project_info.get("name", ""),
     )

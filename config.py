@@ -9,6 +9,7 @@ USE_MOCK = not bool(GEMINI_API_KEY)
 #   Flash-Lite 가 틀려(실측: 45번 공사 3회 모두 오답) 상위 모델 Flash 사용
 DOC_MODELS = {
     "doc05": os.environ.get("GEMINI_MODEL_DOC05", "gemini-3.5-flash"),
+    "doc11": os.environ.get("GEMINI_MODEL_DOC11", "gemini-3.5-flash"),   # 준공도면 — 최소 생각으로 호출
 }
 
 
