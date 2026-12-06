@@ -379,7 +379,7 @@ def _review_doc01_combined(files: list,
     # Step 2: Python 룰 적용 (+ 서류 간 대조용 추출값 첨부 — apply_cross_checks 가 꺼내 씀)
     results = _doc01_apply_rules(data, project_info, final_cost, final_cost_meta)
     if results:
-        results[0][_EXTRACT_KEY] = {"착공일자": data.get("착공일자")}
+        results[0][_EXTRACT_KEY] = {"착공일자": data.get("착공일자"), "준공일자": data.get("준공일자")}
     return results
 
 
@@ -761,6 +761,55 @@ def _daily_headcount(reports: list) -> dict:
     return out
 
 
+def _sum_pipe_length(reports: list) -> float | None:
+    """작업일보 '배관공사' 표 소계(금일) 연장을 날짜별로 더함. 하나도 못 읽으면 None."""
+    vals = []
+    for r in reports:
+        v = r.get("배관연장_소계")
+        try:
+            if v is not None and str(v).strip() != "":
+                vals.append(float(str(v).replace(",", "").replace("m", "").replace("M", "").strip()))
+        except ValueError:
+            log.warning("작업일보 %s 배관연장 소계 숫자 변환 실패: %r", r.get("일자"), v)
+    return round(sum(vals), 2) if vals else None
+
+
+def _work_name_card(reports: list, ref_name: str) -> dict:
+    """작업일보 공사명 확인 — 읽은 작업일보 모두 발주서 공사명과 같아야 OK."""
+    names = [(str(r.get("일자") or "").strip(), str(r.get("공사명") or "").strip()) for r in reports]
+    read = [(d, n) for d, n in names if n]
+    if not read:
+        return make_result("공사명 확인", "SKIP", "-", "작업일보에서 공사명을 읽지 못함 — 직접 확인 필요")
+    if not ref_name.strip():
+        return make_result("공사명 확인", "SKIP", read[0][1], "입력 공사명 없음 — 비교 생략")
+    bad = []
+    for d, n in read:
+        st, note = _project_name_match(ref_name, n)
+        if st != "OK":
+            bad.append(f"{d or '날짜 미상'} 작업일보 '{n}' — {note}")
+    uniq = ", ".join(dict.fromkeys(n for _, n in read))
+    if bad:
+        return make_result("공사명 확인", "NG", uniq, " / ".join(bad) + _AI_READ_NOTE_DOC)
+    return make_result("공사명 확인", "OK", uniq, f"작업일보 {len(read)}장 공사명이 입력 공사명과 일치")
+
+
+def _work_no_card(reports: list, order_no) -> dict:
+    """작업일보 공사번호 확인 — 발주서 공사번호와 같아야 OK."""
+    norm = lambda v: re.sub(r"\s+", "", str(v or "")).upper()
+    o_no = norm(order_no)
+    w_nos = sorted({norm(r.get("공사번호")) for r in reports if norm(r.get("공사번호"))})
+    if not w_nos:
+        return make_result("공사번호 확인", "NG", "-", "작업일보 상단 공사번호 칸이 비어 있음 — 공사번호 기재 필요"
+                           + _AI_READ_NOTE_DOC)
+    if not o_no:
+        return make_result("공사번호 확인", "SKIP", ", ".join(w_nos), "발주서 공사번호 없음 — 비교 생략")
+    bad = [n for n in w_nos if n != o_no]
+    if bad:
+        return make_result("공사번호 확인", "NG", ", ".join(w_nos),
+                           f"작업일보 공사번호 {', '.join(bad)} ≠ 발주서 {o_no}" + _AI_READ_NOTE_DOC)
+    return make_result("공사번호 확인", "OK", o_no, "발주서 공사번호와 같음")
+
+
 def _doc05_apply_rules(data: dict, project_info: dict | None = None) -> list[dict]:
     """6번 서류 판정 — 유형 카드(기존과 같은 모양) + 작업일보 카드 3개.
     · 작업일보 인원 명단: '외N' 같은 이름 생략, 명단 비어 있음, 이름 수 < 금일 인원 → NG
@@ -876,6 +925,19 @@ def _doc05_apply_rules(data: dict, project_info: dict | None = None) -> list[dic
         if risk:
             results.append(risk)
 
+    # 7. 공사명 — 작업일보마다 발주서(입력) 공사명과 비교 (띄어쓰기 차이만 허용)
+    results.append(_work_name_card(reports, pi.get("name") or ""))
+    # 8. 공사번호 — 작업일보 공사번호 = 발주서 공사번호 (준공도면을 못 읽어도 직접 대조되게)
+    results.append(_work_no_card(reports, (pi.get("order") or {}).get("project_no")))
+    # 9. 배관 연장 — '배관공사' 표 소계(금일)가 비어 있으면 NG (준공도면 연장 대조의 기준값)
+    pipe_len = _sum_pipe_length(reports)
+    if pipe_len is None:
+        results.append(make_result("배관 연장 확인", "NG", "-",
+                                   "작업일보 '배관공사' 표 소계(금일) 칸이 비어 있음 — 연장 기재 필요" + _AI_READ_NOTE_DOC))
+    else:
+        results.append(make_result("배관 연장 확인", "OK", f"{pipe_len:g}m",
+                                   "작업일보 '배관공사' 소계 합계 (준공도면 연장 대조 기준)"))
+
     results[0][_EXTRACT_KEY] = {
         "작업일보_융착": fuse if read_ok else None,
         "작업일보_용접": weld if read_ok else None,
@@ -883,6 +945,10 @@ def _doc05_apply_rules(data: dict, project_info: dict | None = None) -> list[dic
         "작업일보_인원": names_all,
         "작업일보_일자": sorted(d.isoformat() for d in (_date_2or4(r.get("일자")) for r in reports) if d),
         "작업일보_일별인원": _daily_headcount(reports),
+        # 준공도면 대조용 — 작업일보 공사번호(서로 다른 값 목록), 배관공사 연장 소계(날짜별 금일 합)
+        "작업일보_공사번호": sorted({re.sub(r"\s+", "", str(r.get("공사번호"))).upper()
+                                 for r in reports if str(r.get("공사번호") or "").strip()}),
+        "작업일보_배관연장": pipe_len,
     }
     return results
 
@@ -1242,6 +1308,51 @@ def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> d
               work_days[0] if work_days else None,
               "준공계 착공일자", "작업일보 첫날")
 
+    # 준공계 준공일자 ≥ 작업일보 마지막 날 (작업이 준공일 뒤에 있으면 안 됨)
+    if "준공계" in extracted and all_results.get("준공계"):
+        done = _date_2or4(extracted["준공계"].get("준공일자"))
+        cards_d, cards_w = all_results.get("준공계"), all_results.get(WORK)
+        last = work_days[-1] if work_days else None
+        if not done or not last:
+            miss = "준공계 준공일자" if not done else "작업일보 작업일"
+            cards_d.append(make_result("작업일보 마지막날 대조", "SKIP", _fmt_date(done) if done else "-",
+                                       f"{miss}을(를) 읽지 못함(미첨부·해당없음 포함) — 대조 생략"))
+        elif last <= done:
+            cards_d.append(make_result("작업일보 마지막날 대조", "OK", _fmt_date(done),
+                                       f"작업일보 마지막 날 {_fmt_date(last)}이 준공일 이전"))
+            if cards_w:
+                cards_w.append(make_result("준공계 준공일자 대조", "OK", _fmt_date(last),
+                                           f"준공계 준공일자 {_fmt_date(done)} 이전"))
+        else:
+            msg = f"작업일보 마지막 날 {_fmt_date(last)}이 준공계 준공일자 {_fmt_date(done)}보다 늦음" + _AI_READ_NOTE_DOC
+            cards_d.append(make_result("작업일보 마지막날 대조", "NG", _fmt_date(done), msg))
+            if cards_w:
+                cards_w.append(make_result("준공계 준공일자 대조", "NG", _fmt_date(last), msg))
+
+    # 융착 결과표 작업일자 ⊂ 작업일보 작업일 (작업일보에 없는 날 융착했으면 양쪽 NG)
+    f_cards, w_cards = all_results.get("융착 데이터"), all_results.get(WORK)
+    if f_cards and "융착 데이터" in extracted:
+        f_days = [_date_2or4(d) for d in (extracted["융착 데이터"].get("융착_일자") or [])]
+        f_days = sorted(d for d in f_days if d)
+        f_txt = ", ".join(_fmt_date(d) for d in f_days) or "-"
+        if not f_days or not work_days:
+            miss = "융착 결과표 작업일자" if not f_days else "작업일보 작업일"
+            f_cards.append(make_result("작업일보 작업일 대조", "SKIP", f_txt,
+                                       f"{miss}을(를) 읽지 못함(미첨부·해당없음 포함) — 대조 생략"))
+        else:
+            w_txt = ", ".join(_fmt_date(d) for d in work_days)
+            out_days = [d for d in f_days if d not in set(work_days)]
+            if out_days:
+                msg = (f"융착 작업일 {', '.join(_fmt_date(d) for d in out_days)}이 작업일보 작업일({w_txt})에 없음"
+                       + _AI_READ_NOTE_DOC)
+                f_cards.append(make_result("작업일보 작업일 대조", "NG", f_txt, msg))
+                if w_cards:
+                    w_cards.append(make_result("융착 일자 대조", "NG", w_txt, msg))
+            else:
+                f_cards.append(make_result("작업일보 작업일 대조", "OK", f_txt, f"작업일보 작업일({w_txt}) 안에 있음"))
+                if w_cards:
+                    w_cards.append(make_result("융착 일자 대조", "OK", w_txt, f"융착 작업일 {f_txt}가 작업일보에 있음"))
+
     # 융착 데이터 '공정 완료' 결과표 장수 ↔ 작업일보 융착 개소 합계 → 다르면 양쪽 NG
     FUSE = "융착 데이터"
     fuse_cards, work_cards = all_results.get(FUSE), all_results.get(WORK)
@@ -1412,6 +1523,34 @@ def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> d
                 msg = f"준공도면 융착 {d_n}개({basis}) ≠ 작업일보 융착 {work_n}개소" + _AI_READ_NOTE_DOC
                 dwg_cards.append(make_result("작업일보 융착 대조", "NG", f"{basis} {d_n}개", msg))
                 work_cards.append(make_result("준공도면 융착 대조", "NG", f"융착 {work_n}개소", msg))
+            wx = extracted.get(WORK) or {}
+            # 2-1) 공사번호 — 준공도면 표제란 ↔ 작업일보 상단 공사번호
+            d_no, w_nos = dwg.get("공사번호"), wx.get("작업일보_공사번호") or []
+            if not d_no or not w_nos:
+                miss = ("준공도면 공사번호를 읽지 못함 — 대조 생략" if not d_no
+                        else "작업일보 공사번호가 비어 있어 대조 생략 (작업일보 '공사번호 확인' NG 참고)")
+                dwg_cards.append(make_result("작업일보 공사번호 대조", "SKIP", d_no or "-", miss))
+            elif all(w == d_no for w in w_nos):
+                dwg_cards.append(make_result("작업일보 공사번호 대조", "OK", d_no, "작업일보 공사번호와 같음"))
+                work_cards.append(make_result("준공도면 공사번호 대조", "OK", ", ".join(w_nos), "준공도면 공사번호와 같음"))
+            else:
+                msg = f"준공도면 공사번호 {d_no} ≠ 작업일보 공사번호 {', '.join(w_nos)}" + _AI_READ_NOTE_DOC
+                dwg_cards.append(make_result("작업일보 공사번호 대조", "NG", d_no, msg))
+                work_cards.append(make_result("준공도면 공사번호 대조", "NG", ", ".join(w_nos), msg))
+            # 2-2) 연장 — 준공도면 연장표 합계 ↔ 작업일보 배관공사 소계(금일, 날짜별 합) — 0.1m 단위까지
+            d_len, w_len = dwg.get("연장_합계"), wx.get("작업일보_배관연장")
+            if d_len is None or w_len is None:
+                miss = ("준공도면 연장 합계를 읽지 못함 — 대조 생략" if d_len is None
+                        else "작업일보 배관공사 소계가 비어 있어 대조 생략 (작업일보 '배관 연장 확인' NG 참고)")
+                dwg_cards.append(make_result("작업일보 연장 대조", "SKIP",
+                                             f"{d_len:g}m" if d_len is not None else "-", miss))
+            elif abs(d_len - w_len) < 0.05:
+                dwg_cards.append(make_result("작업일보 연장 대조", "OK", f"{d_len:g}m", f"작업일보 배관 연장 {w_len:g}m와 같음"))
+                work_cards.append(make_result("준공도면 연장 대조", "OK", f"{w_len:g}m", f"준공도면 연장 합계 {d_len:g}m와 같음"))
+            else:
+                msg = f"준공도면 연장 합계 {d_len:g}m ≠ 작업일보 배관공사 소계 {w_len:g}m" + _AI_READ_NOTE_DOC
+                dwg_cards.append(make_result("작업일보 연장 대조", "NG", f"{d_len:g}m", msg))
+                work_cards.append(make_result("준공도면 연장 대조", "NG", f"{w_len:g}m", msg))
             # 3) 시공일자 — 작업일보 작업일 범위(첫날~마지막날) 안이면 OK
             sday = _date_2or4(dwg.get("시공일자"))
             if not sday or not work_days:
@@ -1650,17 +1789,19 @@ def _doc03_apply_rules(data: dict, project_info: dict | None) -> list[dict]:
             recs.append((_parse_dt(r.get("일시")), _to_cent(r.get("압력_kPa")), r))
 
     # 3. 시험일자 — 표 시험일자 = 기록지 날짜, 준공일 이전
+    #    기록지 날짜는 여러 줄 중 가장 많은 날짜 하나로 본다 — 1분 간격 4분 시험이라 줄마다 날짜가
+    #    다를 수 없으므로, 한두 줄만 다른 날짜는 흐린 인쇄를 AI가 잘못 읽은 것으로 보고 무시
+    #    (2026-12 45번: 첫 줄만 07/12, 나머지 07/13 → 07/13)
     tdate = _date_2or4(data.get("시험일자"))
     done = _date_2or4(pi.get("date"))
-    rec_days = sorted({dt.date() for dt, _, _ in recs if dt})
+    day_count = Counter(dt.date() for dt, _, _ in recs if dt)
+    rec_day = day_count.most_common(1)[0][0] if day_count else None
     probs = []
     if not tdate:
         probs.append("표에서 시험일자를 찾지 못함")
     else:
-        other = [d for d in rec_days if d != tdate]
-        if other:
-            probs.append("기록지 날짜 " + ", ".join(_fmt_date(d) for d in other)
-                         + f" ≠ 표 시험일자 {_fmt_date(tdate)}")
+        if rec_day and rec_day != tdate:
+            probs.append(f"기록지 날짜 {_fmt_date(rec_day)} ≠ 표 시험일자 {_fmt_date(tdate)}")
         if done and tdate > done:
             probs.append(f"시험일자 {_fmt_date(tdate)}이 준공일 {_fmt_date(done)}보다 늦음")
     if probs:
@@ -1698,14 +1839,13 @@ def _doc03_apply_rules(data: dict, project_info: dict | None) -> list[dict]:
                                "기록지에서 측정 시각을 2건 이상 읽지 못함" + _AI_READ_NOTE))
     else:
         t0, t1 = times[0], times[-1]
-        sec = int((t1 - t0).total_seconds())
+        # 날짜는 빼고 시각 차이만 계산 — 날짜 한 줄 오독으로 '1444분' 같은 값이 나오지 않게
+        tod = lambda t: t.hour * 3600 + t.minute * 60 + t.second
+        sec = (tod(t1) - tod(t0)) % 86400
         ext = f"{t0.strftime('%H:%M:%S')} ~ {t1.strftime('%H:%M:%S')} ({sec // 60}분 {sec % 60}초)"
         if sec < _AIRTIGHT_MIN_SEC:
             out.append(make_result("시험 시간 확인", "NG", ext,
                                    f"시험 시간 {sec // 60}분 {sec % 60}초 — 4분 미만" + _AI_READ_NOTE))
-        elif sec > 60 * 60:
-            out.append(make_result("시험 시간 확인", "WARN", ext,
-                                   "시작~종료 간격이 1시간을 넘음 — 날짜·시각 확인 필요" + _AI_READ_NOTE))
         else:
             out.append(make_result("시험 시간 확인", "OK", ext, "4분 이상 시험 확인"))
     return out
@@ -1818,7 +1958,9 @@ def _doc04_apply_rules(data: dict, project_info: dict | None) -> list[dict]:
         for r in done_slips:
             m = re.search(r"\d+", str(r.get("융착번호") or ""))
             nums.append(int(m.group(0)) if m else None)
-        out[0][_EXTRACT_KEY] = {"공정완료_장수": len(done_slips), "공정완료_번호": nums}
+        out[0][_EXTRACT_KEY] = {"공정완료_장수": len(done_slips), "공정완료_번호": nums,
+                                # 작업일보 작업일 대조용 — 결과표 작업일자(서로 다른 날짜)
+                                "융착_일자": sorted({d.isoformat() for d in days})}
 
     # 3. 작업결과
     if slips:
@@ -1941,7 +2083,9 @@ def _name_loose_match(name_a: str, name_b: str) -> tuple[bool, str]:
     return (False, "")
 
 
-_DOC06_FORM_GUIDE = ("현행 양식이 아닙니다. 업로드 화면 › 7. 산업안전보건관리비 내역서 › "
+# 서류 번호는 documents.py 에서 가져옴 (서류가 추가돼 번호가 밀려도 안내문이 자동으로 맞음)
+_DOC06_NUM = next((d["num"] for d in DOCUMENTS if d["id"] == "doc06"), "")
+_DOC06_FORM_GUIDE = (f"현행 양식이 아닙니다. 업로드 화면 › {_DOC06_NUM}. 산업안전보건관리비 내역서 › "
                      "[양식(HWP)]에서 내려받아 작성하세요.")
 
 
@@ -2139,6 +2283,18 @@ def _doc06_apply_rules(data: dict, project_info: dict | None = None) -> list[dic
         ok, why = _site_match(doc_name, ord_name)
         if not ok:
             ngs.append(f"공사명 불일치: 사용내역서 '{doc_name}' vs 발주서 '{ord_name}' ({why})")
+
+        # (7) 건설업체명 ≈ 발주서 업체명 (핵심 두 글자 포함, 준공계·준공도면과 같은 기준)
+        vendor = (사용내역서.get("건설업체명") or "").strip()
+        core = _company_core(order.get("company") or "")
+        if not core:
+            warns.append("발주서 업체명 없음 — 건설업체명 비교 생략")
+        elif not vendor:
+            ngs.append("건설업체명 칸을 읽지 못함(빈칸 포함) — 기재 확인 필요")
+        elif core not in "".join(vendor.split()):
+            ngs.append(f"건설업체명 불일치: 사용내역서 '{vendor}' vs 발주서 '{order.get('company')}'")
+        else:
+            subs.append(f"업체 {vendor} ✓")
 
         status = "NG" if ngs else ("WARN" if warns else "OK")
         note = " · ".join(ngs + warns) if (ngs or warns) else "모든 항목 일치"
@@ -2602,6 +2758,8 @@ def _doc11_apply_rules(per_file: list, project_info: dict | None) -> list[dict]:
         "라벨_번호": [drawing_pdf_label_no(x) for x in labels] if direct else None,
         "시공일자": head.get("시공일자"),
         "저심도": shallow_info,
+        "공사번호": d_no or None,
+        "연장_합계": round(sum(parts), 2) if parts else None,
     }
     return out
 

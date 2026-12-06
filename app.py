@@ -81,6 +81,24 @@ def _compute_adjustment_required(project_info: dict) -> bool | None:
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", secrets.token_hex(32))
+
+
+# ── 검토 결과 화면: 'AI가 읽은 값' 안내문구를 카드마다 반복하지 않고 서류당 1번만 ──
+#   reviewer 가 비고 끝에 붙이는 " ※ AI가 …" 문장을 화면에서만 떼어 내고,
+#   카드에는 'AI 판독' 표시, 서류 맨 위에는 안내 박스 1개를 둔다 (저장된 검토 결과는 그대로).
+_AI_NOTE_MARK = "※ AI가"
+
+
+@app.template_filter("strip_ai_note")
+def _strip_ai_note(text):
+    s = str(text or "")
+    i = s.find(_AI_NOTE_MARK)
+    return s[:i].rstrip() if i >= 0 else s
+
+
+@app.template_test("ai_read")
+def _is_ai_read(item):
+    return isinstance(item, dict) and _AI_NOTE_MARK in str(item.get("비고") or "")
 app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024 * 16  # 행당 200MB × 16 여유
 
 

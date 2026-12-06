@@ -82,12 +82,16 @@
                 {% endif %}
               </summary>
               <div class="share-doc-body">
-                {% for item in rows %}
+                {% if rows | select('ai_read') | list %}
+                <div class="ai-read-notice"><b>ⓘ AI 판독 안내</b> — <span class="ai-read-tag-inline">AI 판독</span> 표시가 붙은 항목은 AI가 서류에서 읽은 값입니다. 서류 인쇄가 흐리거나 스캔 상태가 좋지 않으면 잘못 읽을 수 있으니, 서류와 다르면 '시공관리자 확인(OK 처리)'으로 처리하세요.</div>
+                {% endif %}
+                {% set ok_rows = rows | selectattr('결과', 'equalto', 'OK') | rejectattr('검토자_확인') | list %}
+                {% for item in rows %}{% if not (item['결과'] == 'OK' and not item.get('검토자_확인')) %}
                   {% set st = 'CHECK' if item.get('검토자_확인') else item['결과'] %}
                   <div class="share-row share-row-{{ st|lower }}">
                     <span class="share-row-status status-{{ st|lower }}">{{ st }}</span>
                     <div class="share-row-content">
-                      <div class="share-row-title">{{ item['항목'] }}</div>
+                      <div class="share-row-title">{{ item['항목'] }}{% if item is ai_read %} <span class="ai-read-tag">AI 판독</span>{% endif %}</div>
                       {% if item.get('검토자_확인') %}
                         <div class="share-row-meta share-row-check-note">시공관리자 확인 처리 (원본 결과: {{ item.get('원본_결과') or '-' }}) — 직접 확인 필요</div>
                       {% endif %}
@@ -95,11 +99,35 @@
                         <div class="share-row-meta"><strong>추출값:</strong> {{ item['추출값'] }}</div>
                       {% endif %}
                       {% if item.get('비고') %}
-                        <div class="share-row-meta"><strong>검토 의견:</strong> {{ item['비고'] }}</div>
+                        <div class="share-row-meta"><strong>검토 의견:</strong> {{ item['비고'] | strip_ai_note }}</div>
                       {% endif %}
                     </div>
                   </div>
-                {% endfor %}
+                {% endif %}{% endfor %}
+                {% if ok_rows %}
+                  {% if ok_rows | length == rows | length %}<div class="ok-all-note">모든 항목 양호 ({{ ok_rows | length }}개)</div>{% endif %}
+                  <details class="ok-fold">
+                    <summary>OK 항목 {{ ok_rows | length }}개 보기</summary>
+                    {% for item in rows %}{% if item['결과'] == 'OK' and not item.get('검토자_확인') %}
+                  {% set st = 'CHECK' if item.get('검토자_확인') else item['결과'] %}
+                  <div class="share-row share-row-{{ st|lower }}">
+                    <span class="share-row-status status-{{ st|lower }}">{{ st }}</span>
+                    <div class="share-row-content">
+                      <div class="share-row-title">{{ item['항목'] }}{% if item is ai_read %} <span class="ai-read-tag">AI 판독</span>{% endif %}</div>
+                      {% if item.get('검토자_확인') %}
+                        <div class="share-row-meta share-row-check-note">시공관리자 확인 처리 (원본 결과: {{ item.get('원본_결과') or '-' }}) — 직접 확인 필요</div>
+                      {% endif %}
+                      {% if item.get('추출값') and item['추출값'] not in ('-', '') %}
+                        <div class="share-row-meta"><strong>추출값:</strong> {{ item['추출값'] }}</div>
+                      {% endif %}
+                      {% if item.get('비고') %}
+                        <div class="share-row-meta"><strong>검토 의견:</strong> {{ item['비고'] | strip_ai_note }}</div>
+                      {% endif %}
+                    </div>
+                  </div>
+                    {% endif %}{% endfor %}
+                  </details>
+                {% endif %}
               </div>
             </details>
           {% endif %}

@@ -3112,3 +3112,54 @@ button { font-family: inherit; cursor: pointer; }
     background: #5b6ee1; color: #fff; border: none; border-radius: 6px;
     padding: 8px 22px; font-size: 13.5px; cursor: pointer;
 }
+
+/* ── AI 판독 안내 (서류당 1번) + 카드 표시 ── */
+.ai-read-notice {
+    margin: 0 0 8px;
+    padding: 9px 12px;
+    border-radius: 6px;
+    background: #fff8e1;
+    border: 1px solid #ffe082;
+    font-size: 12px;
+    line-height: 1.55;
+    color: #5d4037;
+}
+.ai-read-tag,
+.ai-read-tag-inline {
+    font-size: 10px;
+    font-weight: 500;
+    padding: 1px 6px;
+    border-radius: 8px;
+    background: #eef2ff;
+    color: #3949ab;
+    border: 1px solid #c5cae9;
+    white-space: nowrap;
+}
+.ai-read-tag-inline { font-size: 11px; }
+
+/* ── OK 카드 접어두기 (서류마다 맨 아래) ── */
+.ok-all-note {
+    font-size: 12px;
+    color: #2e7d4f;
+    background: #f0faf4;
+    border: 1px solid #d4ecdb;
+    border-radius: 6px;
+    padding: 8px 12px;
+}
+.ok-fold {
+    margin-top: 6px;
+}
+.ok-fold > summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: #5f6570;
+    padding: 6px 4px;
+    list-style: none;
+    user-select: none;
+}
+.ok-fold > summary::-webkit-details-marker { display: none; }
+.ok-fold > summary::before { content: "▸ "; }
+.ok-fold[open] > summary::before { content: "▾ "; }
+.ok-fold > summary:hover { color: #2e7d4f; }
+.ok-fold[open] > .checklist-card,
+.ok-fold[open] > .share-row { margin-top: 8px; }
