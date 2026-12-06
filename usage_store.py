@@ -59,6 +59,7 @@ FX_URL = "https://api.frankfurter.dev/v1/latest?base=USD&symbols=KRW"
 FX_TIMEOUT_SEC = 3
 FX_FILE = os.path.join(os.path.dirname(USAGE_FILE), "fx_rate.json")
 _fx_lock = threading.Lock()
+_usage_lock = threading.Lock()   # usage.jsonl 동시 쓰기 방지
 _fx_cache: dict = {}        # {"rate": float, "checked": "YYYY-MM-DD", "rate_date": "..."}
 
 
@@ -175,11 +176,12 @@ def record(company: str, doc_id: str,
         "cost_krw": _calc_cost_krw(prompt_tokens or 0, completion_tokens or 0, model),
     }
     try:
-        with open(USAGE_FILE, "a", encoding="utf-8") as f:
+        # 서버가 여러 요청을 동시에 처리(스레드 8개)하므로 한 번에 한 줄씩만 쓰게 잠금
+        with _usage_lock, open(USAGE_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except Exception:
-        # 사용량 기록 실패가 검토 자체를 막으면 안 됨
-        pass
+    except Exception as e:
+        # 사용량 기록 실패가 검토 자체를 막으면 안 됨 — 사유만 남김
+        log.warning("사용량 기록 실패(%s/%s): %s", company, doc_id, e)
 
 
 def _load_all() -> list[dict]:

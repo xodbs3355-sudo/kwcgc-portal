@@ -600,6 +600,41 @@ if (new URLSearchParams(location.search).get('blocked') === '1') {
     </div>
   </div>
 
+{% macro check_card(item, idx, doc_name) %}
+                <div class="checklist-card status-card-{{ item['결과']|lower }}{% if item.get('검토자_확인') %} status-card-overridden{% endif %}"
+                     data-status="{{ item['결과'] }}" data-orig="{{ item.get('원본_결과') or item['결과'] }}">
+                  <div class="checklist-head">
+                    <span class="status-badge status-{{ item['결과']|lower }}">{{ item['결과'] }}</span>
+                    <span class="checklist-title">{{ item['항목'] }}</span>
+                    {% if item is ai_read %}<span class="ai-read-tag">AI 판독</span>{% endif %}
+                    {% if item.get('검토자_확인') %}
+                      <span class="reviewer-confirmed-label">시공관리자 확인 (원본 {{ item['원본_결과'] }})</span>
+                    {% endif %}
+                  </div>
+                  {% if item.get('추출값') and item['추출값'] not in ('-', '') %}
+                    <div class="checklist-meta"><strong>추출값:</strong> {{ item['추출값'] }}</div>
+                  {% endif %}
+                  {% if item.get('비고') %}
+                    <div class="checklist-meta"><strong>검토 의견:</strong> {{ item['비고'] | strip_ai_note }}</div>
+                  {% endif %}
+                  {% if item.get('검토자_확인') %}
+                    <div class="checklist-meta override-action">
+                      <button type="button" class="btn-override-toggle btn-override-cancel"
+                              data-doc-name="{{ doc_name }}" data-item-idx="{{ idx }}" data-action="cancel">
+                        시공관리자 확인 취소
+                      </button>
+                    </div>
+                  {% elif item['결과'] != 'OK' %}
+                    <div class="checklist-meta override-action">
+                      <button type="button" class="btn-override-toggle btn-override-confirm"
+                              data-doc-name="{{ doc_name }}" data-item-idx="{{ idx }}" data-action="confirm">
+                        ✓ 시공관리자 확인(OK 처리)
+                      </button>
+                    </div>
+                  {% endif %}
+                </div>
+{% endmacro %}
+
   <div class="result-split">
     <!-- 좌측: 서류 카드 리스트 (각 카드 내부에 확인사항 펼침) -->
     <aside class="doc-list">
@@ -624,39 +659,25 @@ if (new URLSearchParams(location.search).get('blocked') === '1') {
               {% endif %}
             </button>
             <div class="doc-list-body">
+              {% if rows | select('ai_read') | list %}
+                <div class="ai-read-notice"><b>ⓘ AI 판독 안내</b> — <span class="ai-read-tag-inline">AI 판독</span> 표시가 붙은 항목은 AI가 서류에서 읽은 값입니다. 서류 인쇄가 흐리거나 스캔 상태가 좋지 않으면 잘못 읽을 수 있으니, 서류와 다르면 '시공관리자 확인(OK 처리)'으로 처리하세요.</div>
+              {% endif %}
+              {# OK 카드(시공관리자 확인 처리분 제외)는 맨 아래 'OK 항목 N개 보기'에 접어 둠 — 카드는 화면에 남아 배지 계산에 그대로 쓰임 #}
+              {% set ok_rows = rows | selectattr('결과', 'equalto', 'OK') | rejectattr('검토자_확인') | list %}
               {% for item in rows %}
-                <div class="checklist-card status-card-{{ item['결과']|lower }}{% if item.get('검토자_확인') %} status-card-overridden{% endif %}"
-                     data-status="{{ item['결과'] }}" data-orig="{{ item.get('원본_결과') or item['결과'] }}">
-                  <div class="checklist-head">
-                    <span class="status-badge status-{{ item['결과']|lower }}">{{ item['결과'] }}</span>
-                    <span class="checklist-title">{{ item['항목'] }}</span>
-                    {% if item.get('검토자_확인') %}
-                      <span class="reviewer-confirmed-label">시공관리자 확인 (원본 {{ item['원본_결과'] }})</span>
-                    {% endif %}
-                  </div>
-                  {% if item.get('추출값') and item['추출값'] not in ('-', '') %}
-                    <div class="checklist-meta"><strong>추출값:</strong> {{ item['추출값'] }}</div>
-                  {% endif %}
-                  {% if item.get('비고') %}
-                    <div class="checklist-meta"><strong>검토 의견:</strong> {{ item['비고'] }}</div>
-                  {% endif %}
-                  {% if item.get('검토자_확인') %}
-                    <div class="checklist-meta override-action">
-                      <button type="button" class="btn-override-toggle btn-override-cancel"
-                              data-doc-name="{{ doc.name }}" data-item-idx="{{ loop.index0 }}" data-action="cancel">
-                        시공관리자 확인 취소
-                      </button>
-                    </div>
-                  {% elif item['결과'] != 'OK' %}
-                    <div class="checklist-meta override-action">
-                      <button type="button" class="btn-override-toggle btn-override-confirm"
-                              data-doc-name="{{ doc.name }}" data-item-idx="{{ loop.index0 }}" data-action="confirm">
-                        ✓ 시공관리자 확인(OK 처리)
-                      </button>
-                    </div>
-                  {% endif %}
-                </div>
+                {% if not (item['결과'] == 'OK' and not item.get('검토자_확인')) %}{{ check_card(item, loop.index0, doc.name) }}{% endif %}
               {% endfor %}
+              {% if ok_rows %}
+                {% if ok_rows | length == rows | length %}
+                  <div class="ok-all-note">모든 항목 양호 ({{ ok_rows | length }}개)</div>
+                {% endif %}
+                <details class="ok-fold">
+                  <summary>OK 항목 {{ ok_rows | length }}개 보기</summary>
+                  {% for item in rows %}
+                    {% if item['결과'] == 'OK' and not item.get('검토자_확인') %}{{ check_card(item, loop.index0, doc.name) }}{% endif %}
+                  {% endfor %}
+                </details>
+              {% endif %}
             </div>
           </div>
         {% endif %}
