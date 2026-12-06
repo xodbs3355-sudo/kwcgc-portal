@@ -307,6 +307,20 @@ def _company_check(ref_name: str, doc_name: str) -> tuple[str, str, str]:
     return ("NG", extracted, f"업체 불일치: 발주서 '{ref_name}' / 준공계 '{doc_name.strip()}'")
 
 
+def _doc01_amount(doc_amounts) -> int | None:
+    """준공계 준공금액 — 서류에 여러 번 적힌 준공금액(계약금액 제외) 중 가장 많이 나온 값 (산안비 공사금액 대조용)."""
+    vals = []
+    for it in doc_amounts or []:
+        if not isinstance(it, dict) or "계약" in str(it.get("라벨") or ""):
+            continue
+        try:
+            if it.get("값") is not None:
+                vals.append(int(it.get("값")))
+        except (ValueError, TypeError) as e:
+            log.info("준공금액 숫자 변환 실패(%r): %s", it.get("값"), e)
+    return Counter(vals).most_common(1)[0][0] if vals else None
+
+
 def _doc01_apply_rules(data: dict, project_info: dict | None,
                        final_cost: int | None,
                        final_cost_meta: str | None) -> list[dict]:
@@ -379,7 +393,8 @@ def _review_doc01_combined(files: list,
     # Step 2: Python 룰 적용 (+ 서류 간 대조용 추출값 첨부 — apply_cross_checks 가 꺼내 씀)
     results = _doc01_apply_rules(data, project_info, final_cost, final_cost_meta)
     if results:
-        results[0][_EXTRACT_KEY] = {"착공일자": data.get("착공일자"), "준공일자": data.get("준공일자")}
+        results[0][_EXTRACT_KEY] = {"착공일자": data.get("착공일자"), "준공일자": data.get("준공일자"),
+                                    "준공금액": _doc01_amount(data.get("준공금액_목록"))}
     return results
 
 
@@ -1328,6 +1343,40 @@ def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> d
             cards_d.append(make_result("작업일보 마지막날 대조", "NG", _fmt_date(done), msg))
             if cards_w:
                 cards_w.append(make_result("준공계 준공일자 대조", "NG", _fmt_date(last), msg))
+
+    # 산안비 사용내역서 공사기간·공사금액 ↔ 준공계 착공·준공일자·준공금액 (다르면 양쪽 NG)
+    SAFE = "산업안전보건관리비 내역서"
+    if SAFE in extracted and "준공계" in extracted:
+        sx, dx = extracted[SAFE], extracted["준공계"]
+        s_cards, d_cards = all_results.get(SAFE), all_results.get("준공계")
+        # 산안비 칸이 비어 있으면 NG (기재 누락), 준공계 값을 못 읽은 경우만 SKIP
+        for item, key, d_key, s_name, d_name in (
+                ("준공계 착공일자 대조", "공사기간_시작", "착공일자", "산안비 공사기간 시작", "준공계 착공일자"),
+                ("준공계 준공일자 대조", "공사기간_끝", "준공일자", "산안비 공사기간 끝", "준공계 준공일자")):
+            sv = _date_2or4(sx.get(key))
+            if not sv and s_cards:
+                s_cards.append(make_result(item, "NG", "-", "사용내역서 '공사기간' 칸이 비어 있음 — 기재 필요"
+                                           + _AI_READ_NOTE_DOC))
+                continue
+            _pair(SAFE, item, "준공계", "산안비 공사기간(시작) 대조" if key.endswith("시작") else "산안비 공사기간(끝) 대조",
+                  sv, _date_2or4(dx.get(d_key)), s_name, d_name)
+        s_amt, d_amt = sx.get("공사금액"), dx.get("준공금액")
+        if s_cards:
+            if s_amt is None:
+                s_cards.append(make_result("준공계 준공금액 대조", "NG", "-",
+                                           "사용내역서 '공사금액' 칸이 비어 있음 — 기재 필요" + _AI_READ_NOTE_DOC))
+            elif d_amt is None:
+                s_cards.append(make_result("준공계 준공금액 대조", "SKIP", _won(s_amt),
+                                           "준공계 준공금액을 읽지 못함 — 대조 생략"))
+            elif s_amt == d_amt:
+                s_cards.append(make_result("준공계 준공금액 대조", "OK", _won(s_amt), f"준공계 준공금액 {_won(d_amt)}와 같음"))
+                if d_cards:
+                    d_cards.append(make_result("산안비 공사금액 대조", "OK", _won(d_amt), f"산안비 공사금액 {_won(s_amt)}와 같음"))
+            else:
+                msg = f"산안비 공사금액 {_won(s_amt)} ≠ 준공계 준공금액 {_won(d_amt)}" + _AI_READ_NOTE_DOC
+                s_cards.append(make_result("준공계 준공금액 대조", "NG", _won(s_amt), msg))
+                if d_cards:
+                    d_cards.append(make_result("산안비 공사금액 대조", "NG", _won(d_amt), msg))
 
     # 융착 결과표 작업일자 ⊂ 작업일보 작업일 (작업일보에 없는 날 융착했으면 양쪽 NG)
     f_cards, w_cards = all_results.get("융착 데이터"), all_results.get(WORK)
@@ -2303,6 +2352,12 @@ def _doc06_apply_rules(data: dict, project_info: dict | None = None) -> list[dic
         results.append(make_result("산업안전보건관리비 사용내역서", status, " / ".join(subs), note))
     else:
         results.append(make_result("산업안전보건관리비 사용내역서", "NG", "", "사용내역서 미첨부"))
+
+    # 준공계 대조용 (apply_cross_checks) — 사용내역서 공사금액·공사기간
+    if results and 사용내역서:
+        results[0][_EXTRACT_KEY] = {"공사금액": _to_int(사용내역서.get("공사금액")),
+                                    "공사기간_시작": 사용내역서.get("공사기간_시작"),
+                                    "공사기간_끝": 사용내역서.get("공사기간_끝")}
 
     if 전액_미사용:
         return results   # 나머지 증빙 불필요
