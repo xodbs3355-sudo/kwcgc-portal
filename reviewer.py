@@ -2842,7 +2842,10 @@ def _doc11_apply_rules(per_file: list, project_info: dict | None) -> list[dict]:
     elif labels:
         out.append(make_result("융착번호 확인", "OK", lab_txt[:300], f"융착점 {len(labels)}개, 중복 없음 ({src})"))
     else:
-        out.append(make_result("융착번호 확인", "WARN", "-", "입체도 융착번호를 찾지 못함 — 융착이 없는 공사인지 확인 필요"))
+        # 융착이 없는 공사는 없음(사용자 확인) → 번호를 못 찾으면 NG
+        out.append(make_result("융착번호 확인", "NG", "-",
+                               "[준공도면] 입체도에서 융착번호(예: EA1, EA2…)를 찾지 못했습니다. "
+                               "입체도의 융착점마다 번호를 표기해 다시 작성해 첨부하세요." + _AI_READ_NOTE_DWG))
 
     # 개수표 — EF 행 합계 = 소계, 입체도 융착번호 수 = 개수표 EF
     tables = [f["data"].get("개수표") for f in per_file if isinstance(f["data"].get("개수표"), dict)]
