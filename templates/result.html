@@ -191,16 +191,6 @@ function applyOverrideInPlace(btn, override) {
   const badge = card.querySelector('.status-badge');
   badge.className = 'status-badge status-' + now.toLowerCase();
   badge.textContent = now;
-  const head = card.querySelector('.checklist-head');
-  let label = head.querySelector('.reviewer-confirmed-label');
-  if (override && !label) {
-    label = document.createElement('span');
-    label.className = 'reviewer-confirmed-label';
-    label.textContent = '시공관리자 확인 (원본 ' + orig + ')';
-    head.appendChild(label);
-  } else if (!override && label) {
-    label.remove();
-  }
   btn.dataset.action = override ? 'cancel' : 'confirm';
   btn.classList.toggle('btn-override-cancel', override);
   btn.classList.toggle('btn-override-confirm', !override);
@@ -587,9 +577,6 @@ if (new URLSearchParams(location.search).get('blocked') === '1') {
                     <span class="status-badge status-{{ item['결과']|lower }}">{{ item['결과'] }}</span>
                     <span class="checklist-title">{{ item['항목'] }}</span>
                     {% if item is ai_read %}<span class="ai-read-tag">AI 판독</span>{% endif %}
-                    {% if item.get('검토자_확인') %}
-                      <span class="reviewer-confirmed-label">시공관리자 확인 (원본 {{ item['원본_결과'] }})</span>
-                    {% endif %}
                   </div>
                   {% if item.get('추출값') and item['추출값'] not in ('-', '') %}
                     <div class="checklist-meta"><strong>추출값:</strong> {{ item['추출값'] }}</div>
