@@ -24,7 +24,7 @@
     {% endif %}
   </span>
 </div>
-<div class="ls-line">
+<div class="ls-line ls-line-total">
   <span class="ls-label"><span class="ls-lt"><span>총</span><span>연</span><span>장</span></span></span>
   <span class="ls-box ls-total">{{ ('%.1f m' % (project_info.get('total_length')|float)) if project_info.get('total_length') else '-' }}</span>
   <span class="ls-label ls-label-cost">최종 공사비<span class="ls-q" tabindex="0">?<span class="ls-tip">m당 연장 단가 + 일시점용료 + 영구신청수수료 + 산안비 인정금액</span></span></span>

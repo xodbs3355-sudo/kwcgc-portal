@@ -2694,13 +2694,15 @@ button { font-family: inherit; cursor: pointer; }
 }
 .share-header {
     border-bottom: 1px solid #e5e5e8;
-    padding: 16px 0;
-    margin-bottom: 20px;
+    padding: 14px 0 10px;    /* 제목·줄·카드 사이를 좁게 */
+    margin-bottom: 12px;
 }
+/* 제목 왼쪽, 발행·유효(두 줄, 첫 글자 맞춤) 오른쪽 */
 .share-header-inner {
     display: flex;
-    flex-direction: column;
-    gap: 4px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
 }
 .share-logo {
     font-size: 20px;
@@ -2708,8 +2710,13 @@ button { font-family: inherit; cursor: pointer; }
     color: #1a1a1a;
 }
 .share-saved {
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+    line-height: 1.45;
     font-size: 12px;
     color: #6b6f7a;
+    white-space: nowrap;
 }
 .share-main {
     display: flex;
@@ -3314,7 +3321,8 @@ button { font-family: inherit; cursor: pointer; }
 .share-length-summary { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 .share-length-summary .ls-label { flex-basis: 88px; }   /* "최종 공사비 ?" 가 들어가는 폭 */
 /* 휴대폰 폭: 총연장 한 줄, 최종 공사비는 다음 줄로 */
-.share-length-summary .ls-line:last-child { flex-wrap: wrap; row-gap: 8px; }
+/* 총연장·최종 공사비 줄: 폭이 모자라면 최종 공사비를 다음 줄로 (클래스로 지정 — 뒤에 스크립트가 붙어 :last-child 가 안 맞았음) */
+.share-length-summary .ls-line-total { flex-wrap: wrap; row-gap: 8px; }
 .share-length-summary .ls-label-cost { flex: 0 0 88px; margin-left: 0; }
 .share-length-summary .ls-calc { flex-wrap: wrap; white-space: normal; justify-content: flex-start; row-gap: 6px; column-gap: 5px; }
 /* QR 공유(휴대폰 폭): 1줄 준공−발주 / 2줄 = 차이 → 정산 / 3줄 (±1m 이상) */
@@ -3325,7 +3333,7 @@ button { font-family: inherit; cursor: pointer; }
 .share-length-summary .ls-op { width: 16px; height: 16px; font-size: 11px; }
 .share-length-summary .ls-calc { padding-left: 10px; padding-right: 8px; column-gap: 4px; }
 .share-length-summary .ls-name { white-space: normal; }
-.share-length-summary .ls-total { flex: 1 1 calc(100% - 96px); justify-content: flex-start; }
+.share-length-summary .ls-total { flex: 1 0 calc(100% - 96px); justify-content: flex-start; }   /* 줄지 않음 → 최종 공사비는 값이 짧아도('-') 항상 다음 줄 */
 .share-length-summary .ls-cost { justify-content: flex-start; }
 
 /* 발주서 첨부 직후 '단가 적용 연도' 안내 말풍선 (6초 또는 클릭 시 닫힘) */

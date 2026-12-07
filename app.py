@@ -1272,7 +1272,7 @@ def share_result(review_id: str):
     # 기존관재질: 발주서 값 우선, 없으면 준공정보의 'PLP 해당' 체크로 표시
     old_pipe = (project_info.get("order") or {}).get("old_pipe") or ""
     if not old_pipe and "plp" in project_info:
-        old_pipe = "PLP" if project_info.get("plp") else "PLP 아님"
+        old_pipe = "PLP" if project_info.get("plp") else "PE"   # 기존관 재질은 PE·PLP 둘 중 하나
 
     # 정산 여부 계산식 + 최종 공사비 — 검토 결과 화면과 같은 방식
     adjustment_required = _compute_adjustment_required(project_info)
