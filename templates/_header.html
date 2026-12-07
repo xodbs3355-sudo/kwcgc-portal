@@ -131,6 +131,14 @@
   });
 })();
 
+// 공사 불러오기 → 화면 이동까지 걸린 전체 시간 (loadProject 가 시작 시각을 넘겨 둠)
+window.addEventListener('load', function(){
+  var t0 = null;
+  try { t0 = sessionStorage.getItem('restoreT0'); sessionStorage.removeItem('restoreT0'); }
+  catch (e) { console.warn('[공사 불러오기] 시작 시각 읽기 실패:', e); return; }
+  if (t0) console.log('[공사 불러오기] 클릭 → 화면 표시 완료 ' + ((Date.now() - Number(t0)) / 1000).toFixed(2) + 's');
+});
+
 // 발주서 첨부 직후 단가 적용 연도 안내 말풍선 (app.js 가 새로고침 전에 sessionStorage 에 넣어 둠)
 function showYearNotice(sel) {
   var raw = null;
@@ -267,21 +275,32 @@ function showYearNotice(sel) {
 
   function loadProject(key){
     body.innerHTML = '<div class="project-modal-empty">복원 중…</div>';
+    // 구간별 시간 측정(느림 원인 확인용) — 브라우저 콘솔(F12)에 [공사 불러오기] 로 기록
+    var t0 = performance.now(), tGet, tBody, tResp, sentMB;
     window.ProjectDB.get(key)
       .then(function(entry){
         if (!entry) { throw new Error('항목을 찾을 수 없습니다.'); }
+        tGet = performance.now();
+        var payload = JSON.stringify({
+          project_info: entry.project_info || {},
+          all_results: entry.all_results || {},
+          files: entry.files || {}
+        });
+        tBody = performance.now();
+        sentMB = payload.length / 1e6;
         return fetch('/project/restore', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            project_info: entry.project_info || {},
-            all_results: entry.all_results || {},
-            files: entry.files || {}
-          })
+          body: payload
         });
       })
-      .then(function(r){ return r.json(); })
+      .then(function(r){ tResp = performance.now(); return r.json(); })
       .then(function(data){
+        var s = function(a, b){ return ((b - a) / 1000).toFixed(2) + 's'; };
+        console.log('[공사 불러오기] 저장소 꺼내기 ' + s(t0, tGet) + ' · 전송 데이터 만들기 ' + s(tGet, tBody)
+          + ' · 업로드+서버 처리 ' + s(tBody, tResp) + ' (' + (sentMB || 0).toFixed(1) + 'MB) · 서버 내부', data && data.timing);
+        try { sessionStorage.setItem('restoreT0', String(Date.now() - (performance.now() - t0))); }
+        catch (e) { console.warn('[공사 불러오기] 시작 시각 저장 실패 — 화면 이동 시간 측정 생략:', e); }
         if (data.ok && data.redirect) {
           window.location.href = data.redirect;
         } else {
