@@ -2396,9 +2396,9 @@ def _doc06_apply_rules(data: dict, project_info: dict | None = None) -> list[dic
         note = " · ".join(ngs + warns) if (ngs or warns) else "모든 항목 일치"
         if 전액_미사용 and not ngs:
             note = "전액 미사용 (인정금액 0원) — " + note
-        results.append(make_result("산업안전보건관리비 사용내역서", status, " / ".join(subs), note))
+        results.append(make_result("산안비 사용내역서", status, " / ".join(subs), note))
     else:
-        results.append(make_result("산업안전보건관리비 사용내역서", "NG", "", "사용내역서 미첨부"))
+        results.append(make_result("산안비 사용내역서", "NG", "", "사용내역서 미첨부"))
 
     # 준공계 대조용 (apply_cross_checks) — 사용내역서 공사금액·공사기간
     if results and 사용내역서:
