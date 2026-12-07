@@ -176,17 +176,12 @@
       </thead>
       <tbody>
         {% for doc in documents %}
-        <tr data-doc-id="{{ doc.id }}" {% if skips.get(doc.id) %}class="is-skipped"{% endif %}>
+        <tr data-doc-id="{{ doc.id }}" data-doc-name="{{ doc.name }}"{% if doc.required %} data-required="1"{% endif %} {% if skips.get(doc.id) %}class="is-skipped"{% endif %}>
           <td class="col-no"><span class="num-badge">{{ doc.num }}</span></td>
-          <td class="col-name">{{ doc.name }}{% if doc.required %}<span class="req-badge">필수</span>{% endif %}{% if doc.id == 'doc11' %}<span class="help-tip help-tip--drawing" tabindex="0" aria-label="준공도면 PDF 만드는 방법"><span class="help-tip-mark">?</span><span class="help-tip-bubble" role="tooltip"><span class="dwg-guide"><b class="dwg-guide-title">준공도면(PDF) 만드는 방법</b><span class="dwg-guide-row">1. AutoCAD에서 [플롯(인쇄)] (Ctrl+P)</span><span class="dwg-guide-row">2. 프린터/플로터에서 "DWG To PDF.pc3"를 선택합니다.(<span class="dwg-ok">✔</span>)</span><span class="dwg-guide-row dwg-guide-sub">* "Microsoft Print to PDF"는 사용하지 마세요.</span><span class="dwg-guide-row">3. 도면 방향은 가로로 둡니다. 세로로 출력하면 다시 첨부해야 합니다.</span><span class="dwg-guide-row">4. 도면이 여러 장이면 합치지 말고, 장마다 출력해 그대로 첨부합니다.</span><img class="dwg-guide-img" src="{{ url_for('static', filename='img/drawing_plot_guide.png') }}" alt="플롯 프린터 목록: Microsoft Print to PDF(✘), DWG To PDF.pc3(✔)" loading="lazy"></span></span></span>{% endif %}{% if doc.id == 'doc06' %}<a class="form-dl-btn" href="{{ url_for('static', filename='forms/safety_usage_form.hwp') }}" download="산업안전보건관리비 사용내역서(양식).hwp" title="산업안전보건관리비 사용내역서 현행 양식 내려받기"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>양식(HWP)</a>{% endif %}</td>
+          <td class="col-name">{{ doc.name }}{% if doc.id == 'doc11' %}<span class="help-tip help-tip--drawing" tabindex="0" aria-label="준공도면 PDF 만드는 방법"><span class="help-tip-mark">?</span><span class="help-tip-bubble" role="tooltip"><span class="dwg-guide"><b class="dwg-guide-title">준공도면(PDF) 만드는 방법</b><span class="dwg-guide-row">1. AutoCAD에서 [플롯(인쇄)] (Ctrl+P)</span><span class="dwg-guide-row">2. 프린터/플로터에서 "DWG To PDF.pc3"를 선택합니다.(<span class="dwg-ok">✔</span>)</span><span class="dwg-guide-row dwg-guide-sub">* "Microsoft Print to PDF"는 사용하지 마세요.</span><span class="dwg-guide-row">3. 도면 방향은 가로로 둡니다. 세로로 출력하면 다시 첨부해야 합니다.</span><span class="dwg-guide-row">4. 도면이 여러 장이면 합치지 말고, 장마다 출력해 그대로 첨부합니다.</span><img class="dwg-guide-img" src="{{ url_for('static', filename='img/drawing_plot_guide.png') }}" alt="플롯 프린터 목록: Microsoft Print to PDF(✘), DWG To PDF.pc3(✔)" loading="lazy"></span></span></span>{% endif %}{% if doc.id == 'doc06' %}<a class="form-dl-btn" href="{{ url_for('static', filename='forms/safety_usage_form.hwp') }}" download="산업안전보건관리비 사용내역서(양식).hwp" title="산업안전보건관리비 사용내역서 현행 양식 내려받기"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>양식(HWP)</a>{% endif %}</td>
           <td class="col-skip">
-            {% if doc.required %}
-            <input type="checkbox" class="skip-check" data-doc-id="{{ doc.id }}" disabled
-                   title="필수 서류는 해당없음으로 처리할 수 없습니다">
-            {% else %}
             <input type="checkbox" class="skip-check" data-doc-id="{{ doc.id }}"
                    {% if skips.get(doc.id) %}checked{% endif %}>
-            {% endif %}
           </td>
           <td class="col-upload">
             <div class="upload-cell">

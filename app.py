@@ -425,6 +425,7 @@ def upload_file(doc_id: str):
     uploaded = load_uploaded()
     existing = uploaded.get(doc_id, [])
     rejected = []   # 받지 않은 파일과 사유 (준공도면 검사) — 화면에서 알림으로 표시
+    accepted = 0
     for f in files:
         if not f or not f.filename:
             continue
@@ -439,14 +440,99 @@ def upload_file(doc_id: str):
                 rejected.append({"name": f.filename, "reason": reason})
                 continue
         existing.append((f.filename, data))
+        accepted += 1
     uploaded[doc_id] = existing
     save_uploaded(uploaded)
+
+    # 이번에 새로 받은 파일이 있을 때만 자동 입력 (모두 거절됐으면 하지 않음)
+    autofill = _autofill_from_files(doc_id, existing) if accepted else None
 
     return jsonify({
         "ok": True,
         "files": [name for name, _b in existing],
         "rejected": rejected,
+        "autofill": autofill,
     })
+
+
+# ── 첨부 서류 → 준공정보 칸 자동 입력 ───────────────────────────────
+# 준공도면 → 준공연장(평면연장, AI 없음) / 준공계 → 준공일자(AI 1회) / 산안비 → 총 사용금액(AI 1회)
+# · 칸이 비어 있거나, 이전에 자동 입력한 값 그대로일 때만 채운다.
+# · 업체가 직접 입력한 값은 바꾸지 않는다. 준공일자·산안비는 이때 AI 를 부르지 않는다(비용) —
+#   검토 때 서류와 입력값을 대조하는 카드가 따로 있다. 준공연장은 계산 비용이 없어 다르면 알려 준다.
+# · 자동 입력한 값은 project_info["autofill"] 에 기록 (사용자가 고쳤는지 구분용).
+_AUTOFILL_FIELD = {DRAWING_DOC_ID: "extension", "doc01": "date", "doc06": "safety_fee"}
+
+
+def _drawing_plan_length(files: list) -> tuple[str | None, str]:
+    """준공도면 파일들의 평면연장 합. 파일마다 수평+수직 = 연장표 합계여야 믿는다."""
+    hor = ver = tab = 0.0
+    for name, data in files:
+        try:
+            r = drawing_pdf.plan_length(data)
+        except Exception as e:
+            app.logger.warning("평면연장 계산 실패(%s): %s", name, e)
+            r = None
+        if not r:
+            return None, f"{name}: 연장표를 찾지 못해 평면연장을 계산하지 못함 — 직접 입력하세요"
+        if not r["일치"]:
+            return None, (f"{name}: 입체도 숫자 합({r['수평'] + r['수직']:g}m)이 연장표 합계"
+                          f"({r['연장표']}m)와 달라 평면연장을 자동 입력하지 않음 — 직접 입력하세요")
+        hor += r["수평"]; ver += r["수직"]; tab += r["연장표"]
+    return f"{round(hor, 1):g}", f"도면 입체도 수평 {round(hor, 1):g}m (수직 {round(ver, 1):g}m 제외, 연장표 {round(tab, 1):g}m)"
+
+
+def _autofill_from_files(doc_id: str, files: list) -> dict | None:
+    field = _AUTOFILL_FIELD.get(doc_id)
+    if not field or not files:
+        return None
+    info = dict(session.get("project_info", {}))
+    auto = dict(info.get("autofill") or {})
+    cur = str(info.get(field) or "").strip()
+    user_owned = bool(cur) and cur != auto.get(field)
+    if doc_id == DRAWING_DOC_ID:
+        value, detail = _drawing_plan_length(files)
+    elif user_owned:
+        return {"field": field, "status": "kept", "value": cur}
+    else:
+        value, detail = reviewer.quick_extract(doc_id, files, company=session.get("company"))
+    if value is None:
+        return {"field": field, "status": "failed", "detail": detail}
+    if user_owned:
+        same = cur == value
+        if field == "extension":
+            try:
+                same = abs(float(cur) - float(value)) < 0.05
+            except ValueError:
+                same = False
+        return {"field": field, "status": "kept", "value": cur, "doc_value": value,
+                "same": same, "detail": detail}
+    info[field] = value
+    auto[field] = value
+    info["autofill"] = auto
+    session["project_info"] = info
+    return {"field": field, "status": "filled", "value": value, "detail": detail}
+
+
+def _autofill_after_remove(doc_id: str, files: list) -> dict | None:
+    """첨부 삭제 후: 자동 입력값이 그대로면 남은 파일로 다시 계산(준공도면) 또는 비움(파일 없음)."""
+    field = _AUTOFILL_FIELD.get(doc_id)
+    if not field:
+        return None
+    info = dict(session.get("project_info", {}))
+    auto = dict(info.get("autofill") or {})
+    cur = str(info.get(field) or "").strip()
+    if not cur or cur != auto.get(field):
+        return None   # 직접 입력한 값 — 건드리지 않음
+    if files and doc_id == DRAWING_DOC_ID:
+        return _autofill_from_files(doc_id, files)
+    if files:
+        return None   # 준공계·산안비: 남은 파일로 다시 읽지 않음(AI 비용) — 값 유지
+    info[field] = ""
+    auto.pop(field, None)
+    info["autofill"] = auto
+    session["project_info"] = info
+    return {"field": field, "status": "cleared", "value": ""}
 
 
 @app.route("/remove/<doc_id>/<int:idx>", methods=["POST"])
@@ -455,13 +541,16 @@ def remove_file(doc_id: str, idx: int):
         return jsonify({"ok": False}), 401
     uploaded = load_uploaded()
     files = uploaded.get(doc_id, [])
+    autofill = None
     if 0 <= idx < len(files):
         files.pop(idx)
         uploaded[doc_id] = files
         save_uploaded(uploaded)
+        autofill = _autofill_after_remove(doc_id, files)
     return jsonify({
         "ok": True,
         "files": [name for name, _b in uploaded.get(doc_id, [])],
+        "autofill": autofill,
     })
 
 
@@ -481,8 +570,8 @@ def save_skip(doc_id: str):
     if "company" not in session:
         return jsonify({"ok": False}), 401
     skips = session.get("skips", {})
-    # 준공도면은 필수 서류 — 해당없음 처리 불가
-    skips[doc_id] = (request.form.get("skip") == "true") and doc_id != DRAWING_DOC_ID
+    # 1~8번(필수)도 예외 상황이면 해당없음 가능 — 결과에 '담당자 확인 필요'로 표시
+    skips[doc_id] = request.form.get("skip") == "true"
     session["skips"] = skips
     return jsonify({"ok": True})
 
@@ -595,11 +684,12 @@ def review():
         return redirect(url_for("index", need_order=1))
 
     uploaded = load_uploaded()
-    # 준공도면 미첨부 → 검토하지 않음 (필수 서류 · 융착·연장·심도 대조 기준) — 화면에서도 먼저 막음
-    if not uploaded.get(DRAWING_DOC_ID):
-        return redirect(url_for("index", need_drawing=1))
     skips = dict(session.get("skips", {}))
-    skips.pop(DRAWING_DOC_ID, None)
+    # 필수 서류(1~8번)가 첨부도 해당없음 체크도 없으면 → 검토하지 않음 (화면에서도 먼저 막음)
+    missing = [d["num"] for d in DOCUMENTS
+               if d.get("required") and not uploaded.get(d["id"]) and not skips.get(d["id"])]
+    if missing:
+        return redirect(url_for("index", need_docs=",".join(missing)))
     project_info = session.get("project_info", {})
     company = session.get("company", "")
 
@@ -614,7 +704,16 @@ def review():
     for doc in DOCUMENTS:
         did = doc["id"]
         name = doc["name"]
-        # 해당없음 체크된 서류는 SKIP 처리
+        # 해당없음 체크된 서류는 SKIP 처리.
+        # 단 필수 서류(1~8번)는 예외 상황이므로 '보완 또는 확인'(WARN)으로 올려 담당자가 확인하게 한다.
+        if skips.get(did) and doc.get("required"):
+            all_results[name] = [{
+                "항목": "해당없음 처리",
+                "결과": "WARN",
+                "추출값": "-",
+                "비고": "해당없음 체크 — 일반적으로 필수 서류이므로 공사지원담당자 확인 필요",
+            }]
+            continue
         if skips.get(did):
             all_results[name] = [{
                 "항목": "해당없음 처리",

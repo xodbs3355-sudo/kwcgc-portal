@@ -514,28 +514,32 @@ button { font-family: inherit; cursor: pointer; }
     flex: 1;
     min-width: 0;
 }
-/* 준공 연장 — 105px */
+/* 준공 연장 — 110px (아래 '평면연장 기준' 안내카드와 같은 폭) */
 .project-info-field-extension {
-    flex: 0 0 105px;
+    flex: 0 0 110px;
 }
-/* 발주 연장 — 105px (콤보박스 1~10) */
+.project-info-field-extension .field-hint-below {
+    width: 100%;
+    box-sizing: border-box;
+}
+/* 발주 연장 — 110px (콤보박스 1~10, 준공 연장과 같은 폭) */
 .project-info-field-order-extension {
-    flex: 0 0 105px;
+    flex: 0 0 110px;
 }
 /* 준공일자 — 120px */
 .project-info-field-date {
     flex: 0 0 120px;
 }
-/* 산업안전보건관리비 — 136px (라벨 옆 ? 도움말까지 한 줄에 들어가도록 120 → 136) */
+/* 산업안전보건관리비 — 156px (라벨 옆 ? 도움말 + 자동 입력 상태 점까지 한 줄에 들어가도록 136 → 156) */
 .project-info-field-safety {
-    flex: 0 0 136px;
+    flex: 0 0 156px;
 }
 .project-info-field-safety label {
     white-space: nowrap;
 }
-/* 일시점용료 — 120px */
+/* 일시점용료 — 110px (준공·발주 연장 +5씩 늘린 만큼 120 → 110) */
 .project-info-field-fee {
-    flex: 0 0 120px;
+    flex: 0 0 110px;
 }
 /* 영구신청수수료 체크박스 — 100px (PLP와 동일 폭) */
 .project-info-field-permit {
@@ -550,9 +554,9 @@ button { font-family: inherit; cursor: pointer; }
 .project-info-field-check {
     flex: 0 0 100px;
 }
-/* 도로재질 — 120px (드롭다운 옵션 'ASP(절삭포장)' 표시용 확장) */
+/* 도로재질 — 100px (옵션이 'ASP' / 'ASP 外' 로 짧아져 120 → 100, 줄인 20px 은 산안비 칸에) */
 .project-info-field-road {
-    flex: 0 0 120px;
+    flex: 0 0 100px;
 }
 .project-info-checkbox-wrap {
     display: flex;
@@ -3163,3 +3167,53 @@ button { font-family: inherit; cursor: pointer; }
 .ok-fold > summary:hover { color: #2e7d4f; }
 .ok-fold[open] > .checklist-card,
 .ok-fold[open] > .share-row { margin-top: 8px; }
+
+/* ── 첨부 파일 자동 입력 상태 점 (라벨 옆 14px 원, 마우스를 올리면 말풍선) ── */
+.af-dot {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    margin-left: 5px;
+    border-radius: 50%;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+    color: #fff;
+    vertical-align: -2px;
+    cursor: help;
+}
+.af-pending  { background: #b4b8c0; cursor: default; }
+.af-mismatch { background: #e0a020; }
+.af-failed   { background: #d0453c; }
+.af-bubble {
+    position: absolute;
+    top: calc(100% + 9px);
+    left: -10px;
+    z-index: 50;
+    background: #2b2f38;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.55;
+    padding: 8px 11px;
+    border-radius: 6px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.18);
+    white-space: nowrap;
+    text-align: left;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity .12s;
+    pointer-events: none;
+}
+.af-bubble::after {
+    content: '';
+    position: absolute;
+    bottom: 100%;
+    left: 14px;
+    border: 5px solid transparent;
+    border-bottom-color: #2b2f38;
+}
+.af-dot:hover .af-bubble { opacity: 1; visibility: visible; }
