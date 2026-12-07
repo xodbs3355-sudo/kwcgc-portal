@@ -2909,6 +2909,9 @@ button { font-family: inherit; cursor: pointer; }
 .share-row-title { grid-column: 2; grid-row: 1; margin-bottom: 0; }
 .share-row-meta { grid-column: 1 / -1; }
 .share-row-title + .share-row-meta { margin-top: 6px; }
+/* AI 판독 태그는 제목 줄 오른쪽 끝에 — 항목이 많아도 세로로 가지런히 */
+.share-row-title { display: flex; align-items: center; gap: 6px; }
+.share-row-title .ai-read-tag { margin-left: auto; flex: none; }
 
 .share-footer {
     margin-top: 24px;
