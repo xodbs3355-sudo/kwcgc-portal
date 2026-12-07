@@ -24,7 +24,12 @@ _EF_LABEL_RE = re.compile(r"E\s*/\s*F\s*([A-Z]{1,2})(\d{1,2})(?!\d)")
 # 접두어 없는 라벨 — 한 줄(또는 주석 하나)이 라벨 하나뿐일 때만 (예: "EA1", "D05", "C1")
 _BARE_LABEL_RE = re.compile(r"^(E?[A-Z])(\d{1,2})$")
 
-UPLOAD_GUIDE = "AutoCAD [플롯(인쇄)]에서 프린터를 \"DWG To PDF.pc3\"로 선택해 출력한 파일을 그대로 첨부하세요."
+# 형식 거절(PDF 아님·열 수 없음·DWG To PDF.pc3 출력물 아님) 시 화면 안내 — 세 경우 같은 문구.
+# 구체적 사유(만든 프로그램 등)는 서버 로그에만 남김.
+FORMAT_REJECT_MSG = ("준공도면(PDF)이 허용되지 않는 첨부형식입니다.\n"
+                     "오토캐드에서 PDF 출력 시 프린터를 'DWG To PDF.pc3'로 선택하세요.\n\n"
+                     "아울러, 도면은 여러 장 합치지 말고 장마다 출력해서 모두 첨부하세요.\n\n"
+                     "(자세한 내용은 '준공도면(PDF)' 첨부 입력란의 물음표(?)를 확인하세요.)")
 
 
 def _open(data: bytes):
@@ -58,20 +63,19 @@ def _portrait_pages(reader) -> list[int]:
 def check_upload(filename: str, data: bytes) -> str | None:
     """첨부 가능하면 None, 아니면 사유(사용자에게 보여줄 문장)."""
     if not (filename or "").lower().endswith(".pdf"):
-        return "준공도면은 PDF 파일만 첨부할 수 있습니다. " + UPLOAD_GUIDE
+        log.warning("준공도면 형식 거절(%s): PDF 아님", filename)
+        return FORMAT_REJECT_MSG
     try:
         reader = _open(data)
         meta = reader.metadata or {}
         producer = str(meta.get("/Producer") or "")
     except Exception as e:
         log.warning("준공도면 PDF 열기 실패(%s): %s", filename, e)
-        return "PDF 파일을 열 수 없습니다 (손상되었거나 암호가 걸린 파일). " + UPLOAD_GUIDE
+        return FORMAT_REJECT_MSG
     if "pdfplot" not in producer.lower():
-        made = f" (이 파일을 만든 프로그램: {producer.strip()})" if producer.strip() else ""
-        return ("AutoCAD \"DWG To PDF.pc3\"로 출력한 PDF가 아닙니다" + made + ". "
-                "Microsoft Print to PDF로 만들었거나, PDF 편집 프로그램으로 합치기·편집한 파일은 "
-                "융착번호 글자 정보가 없어 검토할 수 없습니다. "
-                "도면이 여러 장이면 합치지 말고 장마다 출력해 모두 첨부하세요. " + UPLOAD_GUIDE)
+        log.warning("준공도면 형식 거절(%s): DWG To PDF.pc3 출력물 아님 (만든 프로그램: %s)",
+                    filename, producer.strip() or "표기 없음")
+        return FORMAT_REJECT_MSG
     try:
         portrait = _portrait_pages(reader)
     except Exception as e:
