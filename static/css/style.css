@@ -2902,6 +2902,13 @@ button { font-family: inherit; cursor: pointer; }
     word-break: break-all;
 }
 .share-row-meta strong { color: #6b6f7a; font-weight: 600; }
+/* 항목 배치: 작은 상태 뱃지 + 제목을 한 줄에, 아래 내용은 뱃지 밑까지 전체 폭 사용 (휴대폰 폭 여백 활용) */
+.share-row { display: grid; grid-template-columns: auto 1fr; column-gap: 7px; row-gap: 0; align-items: center; }
+.share-row-content { display: contents; }
+.share-row-status { grid-column: 1; grid-row: 1; min-width: 0; font-size: 10px; padding: 1px 6px; }
+.share-row-title { grid-column: 2; grid-row: 1; margin-bottom: 0; }
+.share-row-meta { grid-column: 1 / -1; }
+.share-row-title + .share-row-meta { margin-top: 6px; }
 
 .share-footer {
     margin-top: 24px;
