@@ -3167,6 +3167,32 @@ button { font-family: inherit; cursor: pointer; }
 .ok-fold > summary:hover { color: #2e7d4f; }
 .ok-fold[open] > .checklist-card,
 .ok-fold[open] > .share-row { margin-top: 8px; }
+/* 모든 항목이 OK 인 서류 — '모든 항목 양호' 카드 안에 펼침 버튼을 함께 둠 */
+.ok-fold.ok-all {
+    margin-top: 0;
+    padding: 0 12px;
+    background: #f0faf4;
+    border: 1px solid #d4ecdb;
+    border-radius: 8px;
+}
+.ok-fold.ok-all[open] { padding-bottom: 10px; }
+.ok-fold.ok-all > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 0;
+    color: #2e7d4f;
+}
+.ok-fold.ok-all > summary::before { content: none; }
+.ok-fold.ok-all[open] > summary { border-bottom: 1px solid #d4ecdb; }
+.ok-all-left { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+.ok-all-left svg { width: 15px; height: 15px; }
+.ok-all-right { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: #5f8f72; }
+.ok-all-right svg { width: 12px; height: 12px; transition: transform .15s; }
+.ok-fold.ok-all[open] .ok-all-right svg { transform: rotate(180deg); }
+.ok-all-hide,
+.ok-fold.ok-all[open] .ok-all-show { display: none; }
+.ok-fold.ok-all[open] .ok-all-hide { display: inline; }
 
 /* ── 첨부 파일 자동 입력 상태 점 (라벨 옆 14px 원, 마우스를 올리면 말풍선) ── */
 .af-dot {

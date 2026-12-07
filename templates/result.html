@@ -668,11 +668,23 @@ if (new URLSearchParams(location.search).get('blocked') === '1') {
                 {% if not (item['결과'] == 'OK' and not item.get('검토자_확인')) %}{{ check_card(item, loop.index0, doc.name) }}{% endif %}
               {% endfor %}
               {% if ok_rows %}
-                {% if ok_rows | length == rows | length %}
-                  <div class="ok-all-note">모든 항목 양호 ({{ ok_rows | length }}개)</div>
-                {% endif %}
-                <details class="ok-fold">
+                {% set all_ok = ok_rows | length == rows | length %}
+                {# 모든 항목이 OK 면 '모든 항목 양호' 카드 하나에 펼침 버튼을 함께 넣음 (두 줄 → 한 줄) #}
+                <details class="ok-fold{% if all_ok %} ok-all{% endif %}">
+                  {% if all_ok %}
+                  <summary>
+                    <span class="ok-all-left">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="7.5 12.5 10.5 15.5 16.5 9"/></svg>
+                      모든 항목 양호 ({{ ok_rows | length }}개)
+                    </span>
+                    <span class="ok-all-right">
+                      <span class="ok-all-show">항목 보기</span><span class="ok-all-hide">접기</span>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                    </span>
+                  </summary>
+                  {% else %}
                   <summary>OK 항목 {{ ok_rows | length }}개 보기</summary>
+                  {% endif %}
                   {% for item in rows %}
                     {% if item['결과'] == 'OK' and not item.get('검토자_확인') %}{{ check_card(item, loop.index0, doc.name) }}{% endif %}
                   {% endfor %}
