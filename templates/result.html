@@ -41,19 +41,27 @@ document.querySelectorAll('.doc-list-head').forEach((head) => {
 // scrollMode=VERTICAL(0) + zoom=page-fit 조합:
 //   · 각 페이지가 화면 높이를 꽉 채움 (한 페이지씩 표시되는 효과)
 //   · 페이지들이 세로로 이어져 있어 마우스 휠 스크롤로 다음 페이지 이동
+// + 손 도구(HAND=1): 확대한 PDF 를 클릭한 채 끌어서 이동 (이미지 미리보기와 같은 조작)
 function initPdfViewer(iframe) {
   try {
     const app = iframe.contentWindow && iframe.contentWindow.PDFViewerApplication;
-    if (!app || !app.initializedPromise) return;
+    if (!app || !app.initializedPromise) {
+      console.warn('[PDF 미리보기] PDF.js 뷰어를 찾지 못해 초기 설정을 건너뜀');
+      return;
+    }
     app.initializedPromise.then(() => {
       try {
         if (app.pdfViewer) {
           app.pdfViewer.scrollMode = 0;            // VERTICAL
           app.pdfViewer.currentScaleValue = 'page-fit';
         }
-      } catch (e) { /* noop */ }
-    }).catch(() => { /* noop */ });
-  } catch (e) { /* noop */ }
+      } catch (e) { console.warn('[PDF 미리보기] 세로 스크롤·페이지 맞춤 설정 실패:', e); }
+      try {
+        if (app.pdfCursorTools) app.pdfCursorTools.switchTool(1);   // 1 = HAND(손 도구)
+        else console.warn('[PDF 미리보기] 손 도구(pdfCursorTools) 없음 — 끌어서 이동 불가');
+      } catch (e) { console.warn('[PDF 미리보기] 손 도구 전환 실패:', e); }
+    }).catch((e) => { console.warn('[PDF 미리보기] PDF.js 초기화 실패:', e); });
+  } catch (e) { console.warn('[PDF 미리보기] 뷰어 접근 실패:', e); }
 }
 
 // 이미지 미리보기 확대/축소 — Ctrl+휠 줌, 드래그 panning, 더블클릭 리셋
