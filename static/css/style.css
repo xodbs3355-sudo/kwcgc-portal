@@ -3322,3 +3322,15 @@ button { font-family: inherit; cursor: pointer; }
 }
 .year-notice b { color: #c5cdf5; }
 .year-select.year-notice-ring { border-color: #5e6ad2; box-shadow: 0 0 0 3px rgba(94, 106, 210, 0.28); }
+
+/* 공사 불러오기 대기 화면 (스피너형) */
+@keyframes project-loading-spin { to { transform: rotate(360deg); } }
+@keyframes project-loading-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+.project-loading { text-align: center; padding: 34px 20px; }
+.project-loading-spin {
+    width: 34px; height: 34px; margin: 0 auto 16px; border-radius: 50%;
+    border: 3px solid #d9dcf5; border-top-color: #5e6ad2;
+    animation: project-loading-spin 0.8s linear infinite;
+}
+.project-loading-msg { font-size: 14px; font-weight: 600; color: #2b2f38; }
+.project-loading-tip { font-size: 12px; color: #8a8f9a; margin-top: 8px; animation: project-loading-pulse 2s ease-in-out infinite; }
