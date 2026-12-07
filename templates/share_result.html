@@ -13,6 +13,9 @@
     <!-- 공사 정보 -->
     <section class="share-section share-info">
       <h2 class="share-section-title">공사 정보</h2>
+      <div class="share-length-summary">
+        {% include "_length_summary.html" %}
+      </div>
       <div class="share-info-grid">
         {% macro info_row(label, value) %}
           <div class="share-info-row">
@@ -20,11 +23,9 @@
             <span class="share-info-value">{{ value if value else '-' }}</span>
           </div>
         {% endmacro %}
-        {{ info_row('공사명', project_info.get('name')) }}
         {{ info_row('시공사', company) }}
         {{ info_row('착공일자', project_info.get('start_date')) }}
         {{ info_row('준공일자', project_info.get('date')) }}
-        {{ info_row('준공연장', (project_info.get('extension') ~ 'm') if project_info.get('extension') else '') }}
         {% if project_info.get('amount') %}
           {{ info_row('준공금액', project_info.get('amount')) }}
         {% endif %}

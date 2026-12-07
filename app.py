@@ -83,6 +83,21 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", secrets.token_hex(32))
 
 
+def _length_formula(project_info: dict) -> dict | None:
+    """검토 결과 요약 '정산 여부' 계산식 표시용 — 준공(평면)·발주 연장과 증감(m).
+    둘 중 하나라도 없거나 숫자가 아니면 None (화면에는 '-')."""
+    ext_raw = (project_info.get("extension", "") or "").strip()
+    order_raw = (project_info.get("order_extension", "") or "").strip()
+    if not (ext_raw and order_raw):
+        return None
+    try:
+        ext, order = float(ext_raw), float(order_raw)
+    except (ValueError, TypeError) as e:
+        app.logger.info("정산 계산식 표시 생략 — 연장 값이 숫자가 아님(%r, %r): %s", ext_raw, order_raw, e)
+        return None
+    return {"ext": ext, "order": order, "diff": round(ext - order, 2)}
+
+
 # ── 검토 결과 화면: 'AI가 읽은 값' 안내문구를 카드마다 반복하지 않고 서류당 1번만 ──
 #   reviewer 가 비고 끝에 붙이는 " ※ AI가 …" 문장을 화면에서만 떼어 내고,
 #   카드에는 'AI 판독' 표시, 서류 맨 위에는 안내 박스 1개를 둔다 (저장된 검토 결과는 그대로).
@@ -793,6 +808,12 @@ def review():
         info["start_date"] = start.strftime("%Y-%m-%d")
     else:
         info.pop("start_date", None)
+    # 준공도면 연장표 합계(총연장) → 검토 결과·QR 공유 페이지 요약 표시용으로 보관
+    total = (extracted.get("준공도면(PDF)") or {}).get("연장_합계")
+    if total is not None:
+        info["total_length"] = f"{total:g}"
+    else:
+        info.pop("total_length", None)
     session["project_info"] = info
 
     save_results(all_results)
@@ -914,6 +935,7 @@ def result():
         adjustment_required=adjustment_required,
         final_cost=final_cost,
         final_cost_meta=final_cost_meta,
+        length_formula=_length_formula(project_info),
         just_reviewed=just_reviewed,
     )
 
@@ -1188,9 +1210,16 @@ def share_result(review_id: str):
     if not old_pipe and "plp" in project_info:
         old_pipe = "PLP" if project_info.get("plp") else "PLP 아님"
 
+    # 정산 여부 계산식 + 최종 공사비 — 검토 결과 화면과 같은 방식
+    adjustment_required = _compute_adjustment_required(project_info)
+    final_cost, _meta = unit_prices_store.compute_final_cost(project_info, adjustment_required)
+
     return render_template(
         "share_result.html",
         old_pipe=old_pipe,
+        adjustment_required=adjustment_required,
+        length_formula=_length_formula(project_info),
+        final_cost=final_cost,
         documents=DOCUMENTS,
         all_results=all_results,
         project_info=project_info,
