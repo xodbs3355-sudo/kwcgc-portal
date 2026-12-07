@@ -276,7 +276,7 @@ function showYearNotice(sel) {
   function loadProject(key){
     body.innerHTML = '<div class="project-loading"><div class="project-loading-spin"></div>'
       + '<div class="project-loading-msg">서버로 서류를 보내는 중입니다</div>'
-      + '<div class="project-loading-tip">첨부파일이 많으면 30초 정도 걸릴 수 있어요</div></div>';
+      + '<div class="project-loading-tip">첨부파일이 많으면 다소 오래 걸릴 수 있어요.</div></div>';
     // 구간별 시간 측정(느림 원인 확인용) — 브라우저 콘솔(F12)에 [공사 불러오기] 로 기록
     var t0 = performance.now(), tGet, tBody, tResp, sentMB;
     window.ProjectDB.get(key)
