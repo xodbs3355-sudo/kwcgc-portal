@@ -1897,24 +1897,24 @@ button { font-family: inherit; cursor: pointer; }
     margin-top: 6px !important;
 }
 .btn-override-toggle {
-    background: linear-gradient(#f4f5fd, #e6e9fa);   /* 불투명 옅은 색, 위→아래 그라데이션으로 볼록한 느낌 */
-    border: 1px solid #c5cdf5;
-    color: #4b58c5;
+    background: linear-gradient(#f8f9fa, #eef0f2);   /* 불투명 가장 연한 회색(AI 판독 뱃지의 보라와 구분), 위→아래 그라데이션으로 볼록한 느낌 */
+    border: 1px solid #d9dce1;
+    color: #4a4f5a;
     padding: 5px 12px;
     border-radius: 6px;
     font-size: 11px;
     cursor: pointer;
     font-weight: 600;
-    box-shadow: 0 1px 2px rgba(60, 70, 160, 0.18), inset 0 1px 0 #fff;
+    box-shadow: 0 1px 2px rgba(30, 34, 44, 0.18), inset 0 1px 0 #fff;
     transition: background 0.15s, box-shadow 0.15s;
 }
 .btn-override-toggle:hover {
-    background: linear-gradient(#eceefc, #dde1f8);
-    box-shadow: 0 2px 4px rgba(60, 70, 160, 0.22), inset 0 1px 0 #fff;
+    background: linear-gradient(#f1f2f4, #e3e6ea);
+    box-shadow: 0 2px 4px rgba(30, 34, 44, 0.2), inset 0 1px 0 #fff;
 }
 .btn-override-toggle:active {
-    background: #e2e6f9;
-    box-shadow: inset 0 1px 2px rgba(60, 70, 160, 0.2);
+    background: #e3e6ea;
+    box-shadow: inset 0 1px 2px rgba(30, 34, 44, 0.2);
 }
 .btn-override-toggle:disabled {
     opacity: 0.5;
@@ -3213,13 +3213,13 @@ button { font-family: inherit; cursor: pointer; }
     justify-content: center;
     width: 14px;
     height: 14px;
-    margin-left: 5px;
+    margin: -3px 0 -3px 5px;   /* 위아래 -3px: 줄 높이 계산 시 8px로 쳐서 라벨 높이(17px)가 안 변하게(첨부 때 카드 흔들림 방지) */
     border-radius: 50%;
     font-size: 9px;
     font-weight: 700;
     line-height: 1;
     color: #fff;
-    vertical-align: -2px;
+    vertical-align: middle;
     cursor: help;
 }
 .af-pending  { background: #b4b8c0; cursor: default; }
