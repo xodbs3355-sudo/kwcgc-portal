@@ -1179,10 +1179,12 @@ def project_restore():
     """브라우저(IndexedDB)에서 보낸 공사를 세션·임시파일·채팅으로 복원."""
     if "company" not in session:
         return jsonify({"ok": False, "error": "로그인이 필요합니다."}), 401
+    t0 = time.perf_counter()
     data = request.get_json(silent=True) or {}
     project_info = data.get("project_info") or {}
     all_results = data.get("all_results") or {}
     files_in = data.get("files") or {}
+    t_json = time.perf_counter()
 
     # base64 → bytes 복원: {doc_id: [(filename, bytes), ...]}
     uploaded = {}
@@ -1192,8 +1194,10 @@ def project_restore():
                 (item.get("name") or "", base64.b64decode(item.get("b64") or ""))
                 for item in (flist or [])
             ]
-    except Exception:
+    except Exception as e:
+        app.logger.warning("공사 불러오기: 첨부파일 복원 실패 — %s", e)
         return jsonify({"ok": False, "error": "파일 복원 실패"}), 400
+    t_decode = time.perf_counter()
 
     # 세션 + 임시 디스크에 복원
     session["project_info"] = project_info
@@ -1202,6 +1206,7 @@ def project_restore():
     # skips 는 새로 default 로, 이전 OK 처리는 초기화
     session["skips"] = {d["id"]: True for d in DOCUMENTS if d.get("default_skip")}
     session.pop("manual_overrides", None)
+    t_save = time.perf_counter()
 
     # 채팅 컨텍스트 재구축
     try:
@@ -1213,12 +1218,23 @@ def project_restore():
             context = chat.build_context(all_results, uploaded, project_info, DOCUMENTS)
             chat.save(new_id, context)
             session["chat_id"] = new_id
-    except Exception:
-        pass
+    except Exception as e:
+        app.logger.warning("공사 불러오기: 채팅 맥락 재구축 실패(채팅만 영향) — %s", e)
+    t_chat = time.perf_counter()
+
+    # 구간별 시간(초) — 느림 원인 측정용. 서버 로그 + 응답에 함께 실어 브라우저 콘솔에서도 확인
+    n_files = sum(len(v) for v in uploaded.values())
+    n_bytes = sum(len(b) for v in uploaded.values() for _, b in v)
+    timing = {
+        "json_s": round(t_json - t0, 2), "decode_s": round(t_decode - t_json, 2),
+        "save_s": round(t_save - t_decode, 2), "chat_s": round(t_chat - t_save, 2),
+        "total_s": round(t_chat - t0, 2), "files": n_files, "mb": round(n_bytes / 1e6, 2),
+    }
+    app.logger.info("공사 불러오기 서버 처리 시간: %s", timing)
 
     # 검토 결과 있으면 result, 없으면 upload 페이지로
     target = "result" if all_results else "index"
-    return jsonify({"ok": True, "redirect": url_for(target)})
+    return jsonify({"ok": True, "redirect": url_for(target), "timing": timing})
 
 
 # ── 검토 결과 공유 (QR 스캔용, 인증 X) ──────────────────────────
