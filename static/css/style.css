@@ -3137,6 +3137,14 @@ button { font-family: inherit; cursor: pointer; }
     line-height: 1.55;
     color: #4a5060;
 }
+/* QR 공유 페이지: 점선 박스 — 검토 카드(띠줄)와 달리 '참고 안내'로 보이게 (웹은 위 기본 모양 유지) */
+.share-page .ai-read-notice {
+    background: transparent;
+    border: 1px dashed #c9ccd4;
+    border-radius: 8px;
+    font-size: 11.5px;
+    color: #6b7080;
+}
 .ai-read-tag,
 .ai-read-tag-inline {
     font-size: 10px;
