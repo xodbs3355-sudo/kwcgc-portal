@@ -3084,7 +3084,7 @@ button { font-family: inherit; cursor: pointer; }
     padding: 16px;
 }
 .outblock-modal {
-    width: 460px; max-width: 100%; max-height: 90vh; overflow: auto;
+    width: 580px; max-width: 100%; max-height: 90vh; overflow: auto;   /* 460 → 580: 안내 둘째 줄을 한 줄로 */
     background: #fff; border-radius: 12px;
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
 }
@@ -3096,6 +3096,9 @@ button { font-family: inherit; cursor: pointer; }
     display: inline-flex; align-items: center; justify-content: center;
 }
 .outblock-msg { padding: 0 22px 12px; font-size: 13px; color: #555; line-height: 1.6; }
+/* '…처리한 뒤 다시 출력하세요.' 는 한 줄로 (좁은 화면에서는 줄바꿈 허용) */
+.outblock-nowrap { white-space: nowrap; }
+@media (max-width: 620px) { .outblock-nowrap { white-space: normal; } }
 .outblock-list { margin: 0 22px; border: 1px solid #eee; border-radius: 8px; overflow: hidden; }
 .outblock-row {
     width: 100%; display: flex; justify-content: space-between; align-items: center;

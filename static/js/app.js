@@ -87,8 +87,8 @@ function warnRequiredDocs(rows) {
   if (!rows.length) return;
   const list = rows.map((r) => `  ${r.querySelector('.num-badge').textContent.trim()}. ${r.dataset.docName}`).join('\n');
   alert('다음 서류를 첨부하세요.\n' + list
-    + '\n\n1~8번은 필수 서류입니다. 해당이 없는 예외 상황이면 그 서류의 [해당없음]에 체크하세요.'
-    + '\n(해당없음으로 처리한 필수 서류는 공사지원담당자가 확인합니다)');
+    + '\n\n1~8번은 필수 서류입니다.\n해당이 없는 예외 상황이면\n그 서류의 [해당없음]에 체크하세요.'
+    + '\n\n※ 해당없음으로 처리한 필수 서류는\n    공사지원담당자가 확인합니다.');
   rows[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 if (new URLSearchParams(location.search).get('need_docs')) {
@@ -289,11 +289,11 @@ async function uploadDocFiles(docId, files) {
       applyAutofill(data.autofill);
       alertRejected(data.rejected);
     } else {
-      alert('업로드 실패: ' + (data.error || '알 수 없는 오류'));
+      alert('업로드 실패\n' + (data.error || '알 수 없는 오류'));
       removePendingChips(docId);
     }
   } catch (err) {
-    alert('네트워크 오류: ' + err.message);
+    alert('네트워크 오류\n' + err.message);
     removePendingChips(docId);
   }
 }
@@ -327,14 +327,14 @@ document.querySelectorAll('.doc-table tbody tr[data-doc-id]').forEach((row) => {
     e.preventDefault(); e.stopPropagation();
     depth = 0; row.classList.remove('is-dragover');
     if (row.classList.contains('is-skipped')) {
-      alert('해당없음으로 체크된 서류입니다. 첨부하려면 해당없음 체크를 해제하세요.');
+      alert('해당없음으로 체크된 서류입니다.\n첨부하려면 해당없음 체크를 해제하세요.');
       return;
     }
     const all = Array.from(e.dataTransfer.files || []);
     const ok = all.filter(f => DOC_FILE_EXT.test(f.name || ''));
     const bad = all.filter(f => !DOC_FILE_EXT.test(f.name || ''));
     if (bad.length) {
-      alert('첨부할 수 없는 형식이라 제외했습니다 (PDF·JPG·PNG만 가능):\n' + bad.map(f => f.name).join('\n'));
+      alert('첨부할 수 없는 형식이라 제외했습니다.\n(PDF·JPG·PNG만 가능)\n\n' + bad.map(f => f.name).join('\n'));
     }
     uploadDocFiles(row.dataset.docId, ok);
   });
@@ -360,9 +360,9 @@ document.querySelector('.doc-table').addEventListener('click', async (e) => {
     const res = await fetch(`/remove/${docId}/${idx}`, { method: 'POST' });
     const data = await res.json();
     if (data.ok) { renderChips(docId, data.files); applyAutofill(data.autofill); }
-    else alert('삭제 실패: ' + (data.error || ''));
+    else alert('삭제 실패\n' + (data.error || ''));
   } catch (err) {
-    alert('삭제 실패: ' + err.message);
+    alert('삭제 실패\n' + err.message);
   }
 });
 
@@ -519,7 +519,7 @@ document.addEventListener('paste', async (e) => {
   }
 
   if (!activeDocId) {
-    alert('발주서 칸 또는 서류 행을 먼저 클릭해서 선택한 다음 Ctrl+V 로 붙여넣으세요.');
+    alert('발주서 칸 또는 서류 행을 먼저 클릭한 뒤\nCtrl+V로 붙여넣으세요.');
     return;
   }
 
@@ -552,11 +552,11 @@ document.addEventListener('paste', async (e) => {
       applyAutofill(data.autofill);
       alertRejected(data.rejected);
     } else {
-      alert('업로드 실패: ' + (data.error || '알 수 없는 오류'));
+      alert('업로드 실패\n' + (data.error || '알 수 없는 오류'));
       removePendingChips(activeDocId);
     }
   } catch (err) {
-    alert('업로드 오류: ' + err.message);
+    alert('업로드 오류\n' + err.message);
     removePendingChips(activeDocId);
   }
 });
@@ -664,9 +664,9 @@ async function uploadOrderFile(f) {
     const res = await fetch('/order-upload', { method: 'POST', body: fd });
     const data = await res.json();
     if (data.ok) { window.location.reload(); return; }
-    alert('발주서 읽기 실패: ' + (data.error || '알 수 없는 오류'));
+    alert('발주서 읽기 실패\n' + (data.error || '알 수 없는 오류'));
   } catch (err) {
-    alert('발주서 업로드 오류: ' + err.message);
+    alert('발주서 업로드 오류\n' + err.message);
   }
   window.location.reload();   // 실패 시 원래 상태로 다시 그림
 }
@@ -710,14 +710,14 @@ if (orderCard) {
 const orderRemove = document.getElementById('order-remove');
 if (orderRemove) {
   orderRemove.addEventListener('click', async () => {
-    if (!confirm('발주서 첨부를 해제할까요? (입력된 값은 그대로 남습니다)')) return;
+    if (!confirm('발주서 첨부를 해제할까요?\n(입력된 값은 그대로 남습니다)')) return;
     try {
       const res = await fetch('/order-remove', { method: 'POST' });
       const data = await res.json();
       if (data.ok) window.location.reload();
       else alert('해제 실패');
     } catch (err) {
-      alert('해제 실패: ' + err.message);
+      alert('해제 실패\n' + err.message);
     }
   });
 }
@@ -761,9 +761,9 @@ if (newProjectBtn) {
       const res = await fetch('/project/new', { method: 'POST' });
       const data = await res.json();
       if (data.ok) { window.location.href = data.redirect; return; }
-      alert('초기화 실패: ' + (data.error || '알 수 없는 오류'));
+      alert('초기화 실패\n' + (data.error || '알 수 없는 오류'));
     } catch (err) {
-      alert('초기화 오류: ' + err.message);
+      alert('초기화 오류\n' + err.message);
     }
     newProjectBtn.disabled = false;
   });
