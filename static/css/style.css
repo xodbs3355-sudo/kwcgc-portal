@@ -1877,9 +1877,6 @@ button { font-family: inherit; cursor: pointer; }
 .status-card-warn { background: #fff7e8; border-color: #f5d6a3; }   /* 동일 톤 */
 .status-card-skip { background: #f5f6f8; border-color: #e5e5e8; }
 /* 검토자가 수동 OK 처리한 카드 — 좌측에 보라 강조선 */
-.status-card-overridden {
-    box-shadow: inset 4px 0 0 0 #5e6ad2;
-}
 /* 검토자 확인 라벨 */
 .reviewer-confirmed-label {
     margin-left: auto;
@@ -1890,6 +1887,7 @@ button { font-family: inherit; cursor: pointer; }
     padding: 2px 8px;
     border-radius: 10px;
     font-weight: 500;
+    line-height: 12px;   /* 12 + 위아래 여백 4 + 테두리 2 = 18px = 제목 줄 높이 → 확인 처리 시 카드 높이 안 변함 */
     white-space: nowrap;
 }
 /* 수동 OK 처리 토글 버튼 */
