@@ -12,10 +12,12 @@
       <span class="ls-term"><span class="ls-sub">준공(평면)</span>{{ '%.1f' % length_formula.ext }} m</span>
       <span class="ls-op">−</span>
       <span class="ls-term"><span class="ls-sub">발주</span>{{ '%.1f' % length_formula.order }} m</span>
+      <span class="ls-br"></span>{# QR 공유 페이지에서만 줄바꿈 (웹 화면에선 숨김) #}
       <span class="ls-op">=</span>
       <span class="ls-diff">{{ '%+.1f' % length_formula.diff }} m</span>
       <span class="ls-op">→</span>
       <span class="ls-pill">{% if adjustment_required == True %}정산 대상{% else %}정산 비대상{% endif %}</span>
+      <span class="ls-br"></span>
       <span class="ls-note">(±1m 이상)</span>
     {% else %}
       <span class="ls-empty">- <span class="ls-note">(발주·준공 연장 입력 필요)</span></span>

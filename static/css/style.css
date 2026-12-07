@@ -3264,7 +3264,12 @@ button { font-family: inherit; cursor: pointer; }
 .ls-cost { flex: 1; justify-content: flex-end; font-weight: 700; }
 .ls-sub { font-size: 11px; font-weight: 500; color: #8a8f9a; margin-right: 4px; }
 .ls-term { font-weight: 700; }
-.ls-op { color: #b0b4bd; font-weight: 500; }
+/* 계산식 부호(−, =, →) — 회색 동그라미 안에 넣어 숫자와 구분 */
+.ls-op {
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+    width: 20px; height: 20px; border-radius: 50%;
+    background: #e9ebf0; color: #3d4250; font-size: 13px; font-weight: 700; line-height: 1;
+}
 .ls-note { font-size: 11px; font-weight: 500; color: #9a9ea9; }
 .ls-empty { color: #8a8f9a; font-weight: 500; }
 .ls-diff, .ls-pill { font-size: 11.5px; font-weight: 700; border-radius: 999px; padding: 2px 8px; }
@@ -3291,7 +3296,14 @@ button { font-family: inherit; cursor: pointer; }
 /* 휴대폰 폭: 총연장 한 줄, 최종 공사비는 다음 줄로 */
 .share-length-summary .ls-line:last-child { flex-wrap: wrap; row-gap: 8px; }
 .share-length-summary .ls-label-cost { flex: 0 0 88px; margin-left: 0; }
-.share-length-summary .ls-calc { flex-wrap: wrap; white-space: normal; justify-content: flex-start; row-gap: 4px; }
+.share-length-summary .ls-calc { flex-wrap: wrap; white-space: normal; justify-content: flex-start; row-gap: 6px; column-gap: 5px; }
+/* QR 공유(휴대폰 폭): 1줄 준공−발주 / 2줄 = 차이 → 정산 / 3줄 (±1m 이상) */
+.ls-br { display: none; }
+.share-length-summary .ls-br { display: block; flex-basis: 100%; height: 0; }
+.share-length-summary .ls-term { font-size: 13px; white-space: nowrap; }
+.share-length-summary .ls-sub { font-size: 10px; margin-right: 2px; }
+.share-length-summary .ls-op { width: 16px; height: 16px; font-size: 11px; }
+.share-length-summary .ls-calc { padding-left: 10px; padding-right: 8px; column-gap: 4px; }
 .share-length-summary .ls-name { white-space: normal; }
 .share-length-summary .ls-total { flex: 1 1 calc(100% - 96px); justify-content: flex-start; }
 .share-length-summary .ls-cost { justify-content: flex-start; }
