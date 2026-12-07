@@ -122,6 +122,7 @@
 (function(){
   var sel = document.getElementById('header-year');
   if (!sel) return;
+  showYearNotice(sel);
   sel.addEventListener('change', function(){
     var fd = new FormData();
     fd.append('field', 'year');
@@ -129,6 +130,42 @@
     fetch('/project-info', { method: 'POST', body: fd }).catch(function(){});
   });
 })();
+
+// 발주서 첨부 직후 단가 적용 연도 안내 말풍선 (app.js 가 새로고침 전에 sessionStorage 에 넣어 둠)
+function showYearNotice(sel) {
+  var raw = null;
+  try { raw = sessionStorage.getItem('yearNotice'); sessionStorage.removeItem('yearNotice'); }
+  catch (e) { console.warn('[단가 연도 안내] 읽기 실패 — 말풍선 생략:', e); return; }
+  if (!raw) return;
+  var n;
+  try { n = JSON.parse(raw); } catch (e) { console.warn('[단가 연도 안내] 형식 오류:', e); return; }
+  var esc = function (t) { return String(t).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); };
+  var html;
+  if (n.kind === 'changed') {
+    html = '발주서 일자(<b>' + esc(n.date) + '</b>) 기준으로 <b>' + esc(n.year) + '년</b> 단가를 적용했습니다.';
+  } else if (n.kind === 'no_date') {
+    html = '발주서 일자를 읽지 못해 단가 적용 연도를 바꾸지 않았습니다.<br>연도를 직접 선택하세요.';
+  } else if (n.kind === 'no_table') {
+    html = '<b>' + esc(n.year) + '년</b> 단가표가 없어서 연도를 바꾸지 않았습니다.<br>공사지원담당자에게 단가표 등록을 요청하세요.';
+  } else { return; }
+  var wrap = document.createElement('span');
+  wrap.className = 'year-notice-wrap';
+  sel.parentNode.insertBefore(wrap, sel);
+  wrap.appendChild(sel);
+  var bub = document.createElement('div');
+  bub.className = 'year-notice';
+  bub.setAttribute('role', 'status');
+  bub.innerHTML = html;
+  wrap.appendChild(bub);
+  if (n.kind === 'changed') sel.classList.add('year-notice-ring');
+  var close = function () {
+    if (bub.parentNode) bub.parentNode.removeChild(bub);
+    sel.classList.remove('year-notice-ring');
+    document.removeEventListener('click', close, true);
+  };
+  setTimeout(close, 6000);
+  document.addEventListener('click', close, true);
+}
 
 // 공사 불러오기 모달 — 브라우저(IndexedDB) 저장소 기반 ─────────────
 (function(){

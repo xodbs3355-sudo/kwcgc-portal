@@ -663,7 +663,14 @@ async function uploadOrderFile(f) {
   try {
     const res = await fetch('/order-upload', { method: 'POST', body: fd });
     const data = await res.json();
-    if (data.ok) { window.location.reload(); return; }
+    if (data.ok) {
+      // 단가 적용 연도 안내(말풍선)는 새로고침 뒤 _header.html 에서 띄운다 → 탭 저장소로 넘김
+      if (data.year_notice) {
+        try { sessionStorage.setItem('yearNotice', JSON.stringify(data.year_notice)); }
+        catch (e) { console.warn('[단가 연도 안내] 저장 실패 — 말풍선 생략:', e); }
+      }
+      window.location.reload(); return;
+    }
     alert('발주서 읽기 실패\n' + (data.error || '알 수 없는 오류'));
   } catch (err) {
     alert('발주서 업로드 오류\n' + err.message);

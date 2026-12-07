@@ -640,7 +640,7 @@ if (new URLSearchParams(location.search).get('blocked') === '1') {
             </button>
             <div class="doc-list-body">
               {% if rows | select('ai_read') | list %}
-                <div class="ai-read-notice"><b>ⓘ AI 판독 안내</b> — <span class="ai-read-tag-inline">AI 판독</span> 표시가 붙은 항목은 AI가 서류에서 읽은 값입니다. 서류 인쇄가 흐리거나 스캔 상태가 좋지 않으면 잘못 읽을 수 있으니, 서류와 다르면 '시공관리자 확인(OK 처리)'으로 처리하세요.</div>
+                <div class="ai-read-notice"><b>ⓘ AI 판독 안내</b> — <span class="ai-read-tag-inline">AI 판독</span> 표시가 붙은 항목은 AI가 서류에서 읽은 값입니다.<br>스캔 상태가 좋지 않으면 잘못 읽을 수 있으니, 제출 서류의 값이 맞다면<br>「시공관리자 확인(OK 처리)」 버튼을 누르세요.</div>
               {% endif %}
               {# OK 카드(시공관리자 확인 처리분 제외)는 맨 아래 'OK 항목 N개 보기'에 접어 둠 — 카드는 화면에 남아 배지 계산에 그대로 쓰임 #}
               {% set ok_rows = rows | selectattr('결과', 'equalto', 'OK') | rejectattr('검토자_확인') | list %}

@@ -406,6 +406,30 @@ def logout():
     return redirect(url_for("login"))
 
 
+# ── 서버 재시작 = 서버 임시폴더(첨부·검토 결과)가 비워짐 → 쿠키의 입력값·발주서도 같이 비워 화면을 맞춘다 ──
+#   서버가 켜질 때마다 새 번호(_BOOT_ID)를 만들고, 쿠키 번호와 다르면 '새 공사'처럼 비운다 (단가 적용 연도는 유지).
+#   gunicorn --workers 1 (Procfile) 이라 번호는 프로세스 하나에서만 만들어진다.
+_BOOT_ID = secrets.token_hex(8)
+
+
+@app.before_request
+def _reset_after_server_restart():
+    if "company" not in session or request.endpoint == "static":
+        return
+    prev = session.get("boot_id")
+    if prev == _BOOT_ID:
+        return
+    if prev is not None:
+        year = (session.get("project_info") or {}).get("year")
+        for key in ("review_results", "manual_overrides", "just_reviewed", "chat_id"):
+            session.pop(key, None)
+        session["project_info"] = {"year": year} if year else {}
+        session["skips"] = {d["id"]: True for d in DOCUMENTS if d.get("default_skip")}
+        app.logger.info("서버 재시작 감지(부팅 번호 %s → %s) — 입력값·발주서 초기화, 단가 적용 연도 %s 유지",
+                        prev, _BOOT_ID, year or "-")
+    session["boot_id"] = _BOOT_ID
+
+
 @app.route("/project/new", methods=["POST"])
 def new_project():
     """새 공사 — 준공정보·발주서·첨부 파일·검토 결과·OK 처리·챗봇 대화를 비움.
@@ -634,6 +658,29 @@ def _apply_order_to_project_info(info: dict, order: dict) -> None:
         info["land_fee"] = "{:,}".format(fee)
 
 
+# 단가는 매년 5월 1일부터 새 단가 — 예: 2026년 단가 = 2026-05-01 ~ 2027-04-30 발주분
+_UNIT_PRICE_START_MONTH = 5
+
+
+def _year_from_order(info: dict, order: dict) -> dict | None:
+    """발주서 '일자'로 단가 적용 연도를 정해 info["year"] 에 넣는다.
+    반환(화면 말풍선용): {"kind": "changed"|"no_date"|"no_table", "date", "year"} / 바뀐 게 없으면 None."""
+    raw = (order.get("order_date") or "").strip()
+    try:
+        d = datetime.strptime(raw, "%Y-%m-%d").date()
+    except ValueError as e:
+        app.logger.info("발주서 일자로 단가 연도 계산 불가(%r): %s", raw, e)
+        return {"kind": "no_date"}
+    year = str(d.year if d.month >= _UNIT_PRICE_START_MONTH else d.year - 1)
+    if year not in unit_prices_store.list_years():
+        app.logger.info("발주서 일자 %s → %s년 단가표 없음, 연도 유지", raw, year)
+        return {"kind": "no_table", "date": raw, "year": year}
+    if info.get("year") == year:
+        return None
+    info["year"] = year
+    return {"kind": "changed", "date": raw, "year": year}
+
+
 @app.route("/order-upload", methods=["POST"])
 def order_upload():
     if "company" not in session:
@@ -650,13 +697,14 @@ def order_upload():
     info = dict(session.get("project_info", {}))
     info["order"] = order
     _apply_order_to_project_info(info, order)
+    year_notice = _year_from_order(info, order)
     session["project_info"] = info
     # PLP 여부가 정해지면 화재위험작업허가서 해당없음도 맞춰 둔다 (PLP 체크박스와 같은 동작)
     if "plp" in info and order.get("old_pipe"):
         skips = dict(session.get("skips", {}))
         skips["doc09"] = not info["plp"]
         session["skips"] = skips
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "year_notice": year_notice})
 
 
 @app.route("/order-remove", methods=["POST"])

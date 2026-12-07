@@ -2786,22 +2786,23 @@ button { font-family: inherit; cursor: pointer; }
     color: #6b6f7a;
 }
 .share-stat-ok .share-stat-num   { color: #2d7d52; }
-.share-stat-ng .share-stat-num   { color: #c0392b; }
+.share-stat-ng .share-stat-num   { color: #c67c00; }   /* 웹과 같은 주황 */
 .share-stat-skip .share-stat-num { color: #6b6f7a; }
-.share-stat-check { background: #fff3e0; border-color: #f5b971; }
-.share-stat-check .share-stat-num { color: #e67700; }
-.share-stat-check .share-stat-label { color: #b35c00; font-weight: 700; }
+/* 시공관리자 확인 = 웹의 "시공관리자 확인" 라벨과 같은 보라 (NG 주황과 구분) */
+.share-stat-check { background: #eef0fb; border-color: #c5cdf5; }
+.share-stat-check .share-stat-num { color: #5e6ad2; }
+.share-stat-check .share-stat-label { color: #4b58c5; font-weight: 700; }
 .share-stat-sub { font-size: 10px; color: #8a8e98; }
 .share-stat-pass {
     background: #e8f5ee;
     border-color: #b8dec7;
 }
-.share-stat-pass .share-stat-num { color: #2d7d52; font-size: 18px; padding-top: 4px; }
+.share-stat-pass .share-stat-num { color: #7fb795; font-size: 18px; padding-top: 4px; }
 .share-stat-fail {
-    background: #fdecec;
-    border-color: #f5c6c6;
+    background: #fff7e8;
+    border-color: #f5d6a3;
 }
-.share-stat-fail .share-stat-num { color: #c0392b; font-size: 18px; padding-top: 4px; }
+.share-stat-fail .share-stat-num { color: #e0a85a;   /* 웹 부적합 아이콘·글자색과 동일 */ font-size: 18px; padding-top: 4px; }
 
 .share-docs {
     display: flex;
@@ -2856,9 +2857,9 @@ button { font-family: inherit; cursor: pointer; }
     font-weight: 600;
 }
 .share-badge-ok    { background: #e8f5ee; color: #2d7d52; }
-.share-badge-issue { background: #fdecec; color: #c0392b; }
+.share-badge-issue { background: #fff4e0; color: #c67c00; }   /* 웹 badge-issue 와 동일 */
 .share-badge-skip  { background: #f0f0f3; color: #6b6f7a; }
-.share-badge-check { background: #ffe8cc; color: #c25e00; }
+.share-badge-check { background: #eef0fb; color: #5e6ad2; }
 .share-doc-body {
     display: flex;
     flex-direction: column;
@@ -2873,12 +2874,12 @@ button { font-family: inherit; cursor: pointer; }
     border-radius: 6px;
     border-left: 3px solid #e5e5e8;
 }
-.share-row-ng   { border-left-color: #c0392b; background: #fdf5f5; }
-.share-row-warn { border-left-color: #d4a017; background: #fdf9ec; }
+.share-row-ng   { border-left-color: #e0a85a; background: #fff7e8; }   /* 웹 NG·WARN 카드와 같은 주황 톤 */
+.share-row-warn { border-left-color: #e0a85a; background: #fff7e8; }
 .share-row-ok   { border-left-color: #2d7d52; }
 .share-row-skip { border-left-color: #c4c7cf; }
-.share-row-check { border-left-color: #e67700; background: #fff6ea; }
-.share-row-check-note { color: #c25e00; font-weight: 600; }
+.share-row-check { border-left-color: #5e6ad2; background: #f5f6fd; }
+.share-row-check-note { color: #4b58c5; font-weight: 600; }
 .share-row-status {
     flex-shrink: 0;
     align-self: flex-start;
@@ -2892,11 +2893,11 @@ button { font-family: inherit; cursor: pointer; }
     background: #fff;
     border: 1px solid currentColor;
 }
-.share-row-status.status-ng   { color: #c0392b; }
-.share-row-status.status-warn { color: #d4a017; }
+.share-row-status.status-ng   { color: #c67c00; }
+.share-row-status.status-warn { color: #c67c00; }
 .share-row-status.status-ok   { color: #2d7d52; }
 .share-row-status.status-skip { color: #6b6f7a; }
-.share-row-status.status-check { color: #e67700; }
+.share-row-status.status-check { color: #5e6ad2; }
 .share-row-content {
     flex: 1;
     font-size: 13px;
@@ -3306,3 +3307,18 @@ button { font-family: inherit; cursor: pointer; }
 .share-length-summary .ls-name { white-space: normal; }
 .share-length-summary .ls-total { flex: 1 1 calc(100% - 96px); justify-content: flex-start; }
 .share-length-summary .ls-cost { justify-content: flex-start; }
+
+/* 발주서 첨부 직후 '단가 적용 연도' 안내 말풍선 (6초 또는 클릭 시 닫힘) */
+.year-notice-wrap { position: relative; display: inline-flex; }
+.year-notice {
+    position: absolute; top: calc(100% + 10px); right: -4px; z-index: 60;
+    width: max-content; white-space: nowrap;
+    background: #2b2f38; color: #fff; font-size: 12px; line-height: 1.6;
+    padding: 8px 12px; border-radius: 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+.year-notice::before {
+    content: ''; position: absolute; top: -5px; right: 22px; width: 10px; height: 10px;
+    background: #2b2f38; transform: rotate(45deg);
+}
+.year-notice b { color: #c5cdf5; }
+.year-select.year-notice-ring { border-color: #5e6ad2; box-shadow: 0 0 0 3px rgba(94, 106, 210, 0.28); }
