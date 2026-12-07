@@ -12,9 +12,12 @@
     (AutoCAD PDFSHX 기본값 1 — SHX 글자를 주석으로 함께 저장)
   - "E/F D05" / "EA1" 같은 융착번호만 골라냄. "E/F S/T 75X63mm" 같은 부속 표기는 해당 없음
   - 2026-12 시험: pdfplot 도면 25건 모두 사람이 확인한 라벨과 일치 (AI 판독은 같은 도면에서 1회 오독)
+· 평면연장 (plan_length) — 입체도 배관 길이를 수평(평면연장)·수직으로 나눠 합산, 연장표 합계와 대조
+  (pdfplumber 사용 — MIT 라이선스. 2026-12 시험 도면 26건 모두 사람이 본 값과 일치, 1장 0.5~4.3초)
 """
 import io
 import logging
+import math
 import re
 
 log = logging.getLogger(__name__)
@@ -132,3 +135,190 @@ def label_number(label: str) -> int | None:
     """라벨의 숫자 부분 (D05 → 5, EA1 → 1)."""
     m = re.search(r"(\d+)$", label or "")
     return int(m.group(1)) if m else None
+
+
+# ── 평면연장(수평)·수직연장 — 입체도 글자·선 정보 (pdfplumber) ─────────────
+
+_LEN_NUM_RE = re.compile(r"\d+\.\d+")
+_NEW_PIPE_RGB = (0, 255, 0)          # 신설관 선 색(초록)
+_GRAY_RGB = {(219, 219, 219), (128, 128, 128)}
+
+
+def _rgb(col):
+    """pdfplumber 색 값 → (r,g,b) 0~255. 알 수 없으면 None."""
+    if col is None:
+        return None
+    if isinstance(col, (int, float)):
+        col = (col,)
+    col = tuple(col)
+    try:
+        if len(col) == 1:
+            v = round(float(col[0]) * 255); return (v, v, v)
+        if len(col) == 3:
+            return tuple(round(float(c) * 255) for c in col)
+        if len(col) == 4:
+            c, m, y, k = (float(v) for v in col)
+            return tuple(round(255 * (1 - x) * (1 - k)) for x in (c, m, y))
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
+def _ang(dx, dy):
+    return abs(math.degrees(math.atan2(dy, dx))) % 180
+
+
+def _adiff(a, b):
+    d = abs(a - b) % 180
+    return min(d, 180 - d)
+
+
+def _tokens(page):
+    """글자(char)를 흐름 순서대로 묶어 낱말 토큰 [(글자, x0,top,x1,bottom, 색, 각도)]."""
+    out, cur = [], None
+    for ch in page.chars:
+        t = ch["text"]
+        a, b = ch["matrix"][0], ch["matrix"][1]
+        # pdfplumber 의 matrix 는 쪽 회전이 이미 반영된 좌표(위가 +y) → 화면 좌표(아래가 +y)
+        ang = _ang(a, -b)
+        col = _rgb(ch.get("non_stroking_color"))
+        box = (ch["x0"], ch["top"], ch["x1"], ch["bottom"])
+        if t.strip() == "":
+            if cur: out.append(cur); cur = None
+            continue
+        if cur:
+            cx = (cur[3] + cur[1]) / 2; cy = (cur[4] + cur[2]) / 2
+            nx = (box[0] + box[2]) / 2; ny = (box[1] + box[3]) / 2
+            size = max(ch.get("size") or 0, 4)
+            near = (abs(box[0] - cur[3]) < size * 0.8 or abs(box[2] - cur[1]) < size * 0.8 or
+                    abs(box[1] - cur[4]) < size * 0.8 or abs(box[3] - cur[2]) < size * 0.8)
+            near = near and math.hypot(nx - cx, ny - cy) < size * 1.2 + max(cur[3]-cur[1], cur[4]-cur[2])
+            if near and _adiff(ang, cur[6]) < 10 and col == cur[5]:
+                cur = (cur[0] + t, min(cur[1], box[0]), min(cur[2], box[1]),
+                       max(cur[3], box[2]), max(cur[4], box[3]), col, cur[6])
+                continue
+            out.append(cur)
+        cur = (t, *box, col, ang)
+    if cur:
+        out.append(cur)
+    for an in page.annots:   # SHX 글꼴 도면: 글자가 주석(/Contents)에 들어 있음
+        c = (an.get("contents") or "").strip()
+        if c:
+            out.append((c, an["x0"], an["top"], an["x1"], an["bottom"], (0, 0, 0), None))
+    return out
+
+
+def _segments(page):
+    segs = []
+    for obj in list(page.lines) + list(page.curves) + list(page.rects):
+        rgb = _rgb(obj.get("stroking_color"))
+        pts = obj.get("pts") or []
+        if obj["object_type"] == "rect":
+            x0, t, x1, b = obj["x0"], obj["top"], obj["x1"], obj["bottom"]
+            pts = [(x0, t), (x1, t), (x1, b), (x0, b), (x0, t)]
+        for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+            L = math.hypot(bx - ax, by - ay)
+            if L > 0:
+                segs.append((ax, ay, bx, by, L, rgb, obj))
+    return segs
+
+
+def plan_length(data: bytes) -> dict | None:
+    """입체도 배관 길이를 수평(평면연장)·수직으로 나눠 합산 — AI 없이 PDF 글자·선 정보로.
+
+    반환: {"수평": m, "수직": m, "연장표": 연장표 합계 m|None, "항목": [(값, "수평"|"수직")], "일치": bool}
+          "일치" = 수평+수직 이 연장표 합계와 같음(0.05m 이내) — 다르면 값을 믿지 않는다.
+          연장표를 못 찾으면 None.
+    규칙 (2026-12 도면 26건으로 확인, 26건 모두 사람이 본 값과 일치):
+     1) 길이 숫자: 'd.d' 형식(m 표기 없음 — 깊이·치수는 m 표기), 회색(평면도 바탕) 아님, 연장표 위쪽
+     2) '평 면 도' 제목 아래 검정 틀(평면도) 안 숫자 제외
+     3) 신설관 초록(0,255,0) 선 중 길이 6pt 이상만 배관으로 봄 (융착점 동그라미·기호 조각 제외)
+     4) 숫자에서 12pt 안에 그런 선이 없으면 길이 숫자가 아님
+     5) 후보 선(가장 가까운 거리 +3pt 이내) 중 글자 기울기와 같은 방향 선 우선, 없으면 가장 가까운 선
+     6) 그 선이 세로(90°±5°)면 수직, 아니면 수평 (강관 구간도 수평이면 평면연장에 포함)
+    """
+    import time
+    import pdfplumber
+    t0 = time.perf_counter()
+    try:
+        pdf = pdfplumber.open(io.BytesIO(data))
+    except Exception as e:
+        log.warning("준공도면 연장 계산: PDF 열기 실패: %s", e)
+        return None
+    with pdf:
+        hor = ver = 0.0; items = []; table = None; got = False
+        for page in pdf.pages:
+            toks = _tokens(page)
+            segs = _segments(page)
+            norm = lambda s: re.sub(r"\s", "", s)
+            # 연장표: '연 장(m)' 머리글(가장 왼쪽 = 관경별 연장 칸) + '합 계' 행
+            hdrs = [(h["x0"], h["top"], h["x1"], h["bottom"]) for h in page.search(r"연\s*장\s*\(m\)")]
+            hdrs += [t[1:5] for t in toks if t[6] is None and norm(t[0]) == "연장(m)"]
+            if not hdrs:
+                continue
+            got = True
+            col = min(hdrs, key=lambda h: h[0]); tab_top = min(h[1] for h in hdrs)
+            tots = [(h["x0"], h["top"], h["x1"], h["bottom"]) for h in page.search(r"합\s*계")]
+            tots += [t[1:5] for t in toks if t[6] is None and norm(t[0]) == "합계"]
+            tots = [h for h in tots if h[1] > tab_top]
+            if tots:
+                tt = max(tots, key=lambda h: h[1]); ym = (tt[1] + tt[3]) / 2
+                v = [t for t in toks if abs((t[2] + t[4]) / 2 - ym) < 5 and t[1] > col[0] - 25
+                     and t[3] < col[2] + 25 and re.fullmatch(r"\d+(\.\d+)?", t[0])]
+                if v:
+                    table = (table or 0) + float(min(v, key=lambda t: t[1])[0])
+            # 평면도 틀
+            frames = []
+            titles = [("평면도", h["x0"], h["top"], h["x1"], h["bottom"]) for h in page.search(r"평\s*면\s*도")]
+            for t in list(toks) + titles:
+                if not norm(t[0]).startswith("평면도"):
+                    continue
+                cx = (t[1] + t[3]) / 2; best = None
+                for r in page.rects:
+                    if _rgb(r.get("stroking_color")) != (0, 0, 0):
+                        continue
+                    w, h = r["x1"] - r["x0"], r["bottom"] - r["top"]
+                    if w * h < 0.05 * page.width * page.height:
+                        continue
+                    if r["x0"] <= cx <= r["x1"] and t[4] - 5 <= r["top"] <= t[4] + 60:
+                        if best is None or w * h < best[4]:
+                            best = (r["x0"], r["top"], r["x1"], r["bottom"], w * h)
+                if best:
+                    frames.append(best)
+            pipes = [s for s in segs if s[5] == _NEW_PIPE_RGB and s[4] >= 6]
+            for t in toks:
+                if not _LEN_NUM_RE.fullmatch(t[0]) or t[5] in _GRAY_RGB or t[4] >= tab_top - 5:
+                    continue
+                cx, cy = (t[1] + t[3]) / 2, (t[2] + t[4]) / 2
+                if any(f[0] <= cx <= f[2] and f[1] <= cy <= f[3] for f in frames):
+                    continue
+                cand = []
+                for ax, ay, bx, by, L, _rgbv, _o in pipes:
+                    vx, vy = bx - ax, by - ay
+                    u = max(0, min(1, ((cx - ax) * vx + (cy - ay) * vy) / (L * L)))
+                    cand.append((math.hypot(ax + u * vx - cx, ay + u * vy - cy), _ang(vx, vy)))
+                if not cand:
+                    continue
+                dmin = min(cand)[0]
+                if dmin > 12:
+                    continue
+                near = [c for c in cand if c[0] <= dmin + 3]
+                pick = min(near)
+                if t[6] is not None:
+                    same = [c for c in near if _adiff(c[1], t[6]) <= 15]
+                    if same:
+                        pick = min(same)
+                vertical = _adiff(pick[1], 90) <= 5
+                val = float(t[0])
+                if vertical: ver += val
+                else: hor += val
+                items.append((t[0], "수직" if vertical else "수평"))
+        if not got:
+            log.info("준공도면 연장 계산: 연장표를 찾지 못함 (%.2f초)", time.perf_counter() - t0)
+            return None
+        hor, ver = round(hor, 1), round(ver, 1)
+        tab = round(table, 1) if table is not None else None
+        match = tab is not None and bool(items) and abs(hor + ver - tab) < 0.05
+        log.info("준공도면 연장 계산: 수평 %s / 수직 %s / 연장표 %s → %s (%.2f초)",
+                 hor, ver, tab, "일치" if match else "불일치", time.perf_counter() - t0)
+        return {"수평": hor, "수직": ver, "연장표": tab, "항목": items, "일치": match}

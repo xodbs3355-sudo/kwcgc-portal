@@ -74,20 +74,26 @@ function warnOrderRequired() {
     card.classList.add('is-active');
   }
 }
-// 준공도면(필수) 미첨부 → 검토 시작 막음 (서버 review() 에서도 한 번 더 막음)
-const DRAWING_DOC_ID = 'doc11';
-function hasDrawing() {
-  const box = document.querySelector(`[data-chips-for="${DRAWING_DOC_ID}"]`);
-  return !!(box && box.querySelector('.file-chip:not(.file-chip-pending)'));
+// 필수 서류(1~8번)가 첨부도 해당없음 체크도 없으면 → 검토 시작 막음 (서버 review() 에서도 한 번 더 막음)
+function missingRequiredRows() {
+  return Array.from(document.querySelectorAll('.doc-table tbody tr[data-required="1"]')).filter((row) => {
+    const skip = row.querySelector('.skip-check');
+    if (skip && skip.checked) return false;
+    const box = row.querySelector('[data-chips-for]');
+    return !(box && box.querySelector('.file-chip:not(.file-chip-pending)'));
+  });
 }
-function warnDrawingRequired() {
-  alert('준공도면(PDF)을 첨부하세요.\n준공도면은 필수 서류이며, 없으면 검토를 시작할 수 없습니다.');
-  const row = document.querySelector(`tr[data-doc-id="${DRAWING_DOC_ID}"]`);
-  if (row) row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+function warnRequiredDocs(rows) {
+  if (!rows.length) return;
+  const list = rows.map((r) => `  ${r.querySelector('.num-badge').textContent.trim()}. ${r.dataset.docName}`).join('\n');
+  alert('다음 서류를 첨부하세요.\n' + list
+    + '\n\n1~8번은 필수 서류입니다. 해당이 없는 예외 상황이면 그 서류의 [해당없음]에 체크하세요.'
+    + '\n(해당없음으로 처리한 필수 서류는 공사지원담당자가 확인합니다)');
+  rows[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
-if (new URLSearchParams(location.search).get('need_drawing') === '1') {
+if (new URLSearchParams(location.search).get('need_docs')) {
   history.replaceState(null, '', location.pathname);
-  setTimeout(warnDrawingRequired, 50);
+  setTimeout(() => warnRequiredDocs(missingRequiredRows()), 50);
 }
 if (new URLSearchParams(location.search).get('need_order') === '1') {
   history.replaceState(null, '', location.pathname);
@@ -102,9 +108,10 @@ if (reviewForm && reviewOverlay) {
       warnOrderRequired();
       return;
     }
-    if (!hasDrawing()) {
+    const missing = missingRequiredRows();
+    if (missing.length) {
       e.preventDefault();
-      warnDrawingRequired();
+      warnRequiredDocs(missing);
       return;
     }
     // ── 입력값 동기 보장 (race 해결) ──
@@ -200,6 +207,67 @@ function alertRejected(rejected) {
   alert(rejected.map(r => `■ ${r.name}\n\n${r.reason}`).join('\n\n\n'));
 }
 
+// ── 첨부 파일에서 준공 정보 자동 입력 ───────────────────────────
+// 준공도면 → 준공 연장(평면연장), 준공계(doc01) → 준공일자, 산안비(doc06) → 산업안전보건관리비.
+// 서버가 업로드/삭제 응답에 autofill 을 실어 보내면 해당 입력칸에 반영하고 라벨 옆에 표시를 붙인다.
+const AUTOFILL_INPUT = { extension: 'pi-extension', date: 'pi-date', safety_fee: 'pi-safety-fee' };
+// 서버 app.py 의 _AUTOFILL_FIELD 와 같은 대응표 (doc11 = 준공도면)
+const AUTOFILL_DOC = { doc11: 'extension', doc01: 'date', doc06: 'safety_fee' };
+function autofillFieldFor(docId) { return AUTOFILL_DOC[docId] || null; }
+const AUTOFILL_SRC = { extension: '준공도면', date: '준공계', safety_fee: '산안비 사용내역서' };
+const AF_MARK = { pending: '…', mismatch: '!', failed: '✕' };
+const autofillState = {};   // field → kind (pending|mismatch|failed)
+// 라벨 옆에 작은 상태 점 표시(마우스를 올리면 말풍선). kind=null 이면 지움.
+// 자동 입력 성공은 표시 없이 값만 채운다.
+function setAutofillChip(field, kind, detail) {
+  const label = document.querySelector(`label[for="${AUTOFILL_INPUT[field]}"]`);
+  if (!label) return;
+  label.querySelectorAll('.af-dot').forEach((d) => d.remove());
+  if (!kind) { delete autofillState[field]; return; }
+  autofillState[field] = kind;
+  const dot = document.createElement('span');
+  dot.className = `af-dot af-${kind}`;
+  dot.innerHTML = AF_MARK[kind]
+    + (detail ? `<span class="af-bubble" role="tooltip">${detail.split('\n').map(escapeHtml).join('<br>')}</span>` : '');
+  label.appendChild(dot);
+}
+function escapeHtml(t) {
+  return String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function markAutofillPending(docId) {
+  const field = autofillFieldFor(docId);
+  if (!field) return;
+  const input = document.getElementById(AUTOFILL_INPUT[field]);
+  // 직접 입력해 둔 값은 서버도 덮어쓰지 않으므로(준공 연장은 도면값과 비교만) '읽는 중' 표시는 빈 칸·자동값일 때만
+  const owned = input && input.value.trim() !== '' && input.dataset.autofilled !== '1';
+  if (!owned) setAutofillChip(field, 'pending', `${AUTOFILL_SRC[field]}에서 읽는 중…`);
+}
+function applyAutofill(a) {
+  if (!a || !a.field) {
+    Object.keys(autofillState).forEach((f) => {
+      if (autofillState[f] === 'pending') setAutofillChip(f, null);
+    });
+    return;
+  }
+  const input = document.getElementById(AUTOFILL_INPUT[a.field]);
+  if (!input) return;
+  if (a.status === 'filled' || a.status === 'cleared') {
+    input.value = a.value || '';
+    input.dataset.autofilled = a.status === 'filled' ? '1' : '';
+    refreshEmptyState(input);
+  }
+  if (a.status === 'failed') {
+    setAutofillChip(a.field, 'failed',
+      `${AUTOFILL_SRC[a.field]}에서 값을 읽지 못했습니다.\n직접 입력하세요.`);
+  } else if (a.status === 'kept' && a.doc_value != null && a.same === false) {
+    setAutofillChip(a.field, 'mismatch',
+      `입력값 ${a.value}m 와 준공도면 평면연장 ${a.doc_value}m 가 다릅니다.`
+      + (a.detail ? `\n(${a.detail})` : ''));
+  } else {
+    setAutofillChip(a.field, null);
+  }
+}
+
 // ── 파일 업로드 (AJAX) ───────────────────────────────────────────
 // Upload 버튼·드래그앤드롭 공용 — 서류 행(docId)에 파일 첨부
 async function uploadDocFiles(docId, files) {
@@ -211,12 +279,14 @@ async function uploadDocFiles(docId, files) {
 
   const fd = new FormData();
   for (const f of files) fd.append('files', f);
+  markAutofillPending(docId);
 
   try {
     const res = await fetch(`/upload/${docId}`, { method: 'POST', body: fd });
     const data = await res.json();
     if (data.ok) {
       renderChips(docId, data.files);
+      applyAutofill(data.autofill);
       alertRejected(data.rejected);
     } else {
       alert('업로드 실패: ' + (data.error || '알 수 없는 오류'));
@@ -289,7 +359,7 @@ document.querySelector('.doc-table').addEventListener('click', async (e) => {
   try {
     const res = await fetch(`/remove/${docId}/${idx}`, { method: 'POST' });
     const data = await res.json();
-    if (data.ok) renderChips(docId, data.files);
+    if (data.ok) { renderChips(docId, data.files); applyAutofill(data.autofill); }
     else alert('삭제 실패: ' + (data.error || ''));
   } catch (err) {
     alert('삭제 실패: ' + err.message);
@@ -472,12 +542,14 @@ document.addEventListener('paste', async (e) => {
 
   // 업로드 중 placeholder 칩 표시
   addPendingChips(activeDocId, pendingNames);
+  markAutofillPending(activeDocId);
 
   try {
     const res = await fetch(`/upload/${activeDocId}`, { method: 'POST', body: fd });
     const data = await res.json();
     if (data.ok) {
       renderChips(activeDocId, data.files);
+      applyAutofill(data.autofill);
       alertRejected(data.rejected);
     } else {
       alert('업로드 실패: ' + (data.error || '알 수 없는 오류'));
@@ -666,7 +738,15 @@ function refreshEmptyState(el) {
 });
 document.querySelectorAll('.project-info-input').forEach((el) => {
   refreshEmptyState(el);
-  el.addEventListener('input', () => refreshEmptyState(el));
+  el.addEventListener('input', () => {
+    refreshEmptyState(el);
+    // 직접 고치면 자동 입력 안내는 뗀다 (값은 이제 업체가 정한 값)
+    const f = Object.keys(AUTOFILL_INPUT).find((k) => AUTOFILL_INPUT[k] === el.id);
+    if (f) {
+      el.dataset.autofilled = '';
+      if (autofillState[f] && autofillState[f] !== 'pending') setAutofillChip(f, null);
+    }
+  });
   el.addEventListener('change', () => refreshEmptyState(el));
 });
 

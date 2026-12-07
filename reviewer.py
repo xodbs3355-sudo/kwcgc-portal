@@ -513,6 +513,52 @@ def _review_doc06_combined(files: list, project_info: dict | None,
     return _doc06_apply_rules(data, project_info)
 
 
+# ── 첨부 시 준공정보 자동 입력용 짧은 추출 (준공계 → 준공일자, 산안비 → 사용내역서 합계) ──
+# 검토 때의 전체 추출과 별도로, 첨부 직후 칸 하나만 채우려고 부르는 가벼운 호출(생각 최소).
+# 비용: 첨부 1회당 AI 호출 1회 — 칸에 직접 입력한 값이 있으면 app.py 가 부르지 않는다.
+_QUICK_PROMPTS = {
+    "doc01": ("준공일자", """\
+도시가스 공사 「준공계」에서 "준공일자"만 읽으세요. 판정 금지.
+{"준공일자": <YYYY-MM-DD 또는 null>}   ← "26.05.18"처럼 적혀 있어도 "2026-05-18" 로. 안 보이면 null
+JSON 객체만."""),
+    "doc06": ("합계금액", """\
+여러 파일 중 「산업안전보건관리비 사용내역서」(항목별 사용금액 표가 있는 서류)를 찾아,
+그 표 맨 아래 "합계금액"(또는 "합계"/"계") 행의 금액만 읽으세요. 판정 금지.
+거래명세서·세금계산서·영수증·항목별 사용내역의 금액은 쓰지 마세요.
+{"합계금액": <숫자 또는 null>}   ← "110,000원" → 110000. 사용내역서가 없거나 안 보이면 null
+JSON 객체만."""),
+}
+
+
+def quick_extract(doc_id: str, files: list, company: str | None = None) -> tuple[str | None, str]:
+    """첨부 파일에서 준공정보 칸 값 하나를 읽는다. (값 문자열 | None, 설명).
+    준공일자 → "YYYY-MM-DD", 산안비 합계 → "110,000" (화면 칸과 같은 형식)."""
+    if doc_id not in _QUICK_PROMPTS or not files:
+        return None, "대상 아님"
+    if config.USE_MOCK:
+        return None, "모의 모드"
+    key, prompt = _QUICK_PROMPTS[doc_id]
+    parts = [{"mime_type": _get_mime(fn), "data": fb} for fn, fb in files]
+    t0 = time.perf_counter()
+    try:
+        raw = _call_gemini_oai(prompt, parts, "minimal", config.model_for(doc_id),
+                               company=company, doc_id=doc_id)
+        data = _parse_json_object(raw)
+    except Exception as e:
+        log.warning("자동 입력 추출 실패(%s): %s", doc_id, str(e)[:200])
+        return None, "서류에서 값을 읽지 못함"
+    sec = time.perf_counter() - t0
+    v = data.get(key) if isinstance(data, dict) else None
+    log.info("자동 입력 추출(%s): %s=%r (%.1f초)", doc_id, key, v, sec)
+    if doc_id == "doc01":
+        d = _parse_date(v)
+        return (d.isoformat(), "준공계 준공일자") if d else (None, "준공계에서 준공일자를 읽지 못함")
+    amount = _to_int(v) if v is not None else None
+    if amount and amount > 0:
+        return "{:,}".format(amount), "산안비 사용내역서 합계금액"
+    return None, "산안비 사용내역서 합계금액을 읽지 못함"
+
+
 def _review_doc05_combined(files: list, project_info: dict | None,
                             company: str | None = None) -> list[dict]:
     """교육일지/작업일보/스케치도면 — 하이브리드 (AI: 유형 식별 + 작업일보 추출 / Python: 판정).
@@ -2638,10 +2684,18 @@ def _review_doc11_combined(files: list, project_info: dict | None,
                                model, company=company, doc_id="doc11")
         return _parse_json_object(raw)
 
+    def _plan(fb):
+        try:
+            return drawing_pdf.plan_length(fb)
+        except Exception as e:
+            log.warning("준공도면 평면연장 계산 실패: %s", e)
+            return None
+
     per_file = []
-    with ThreadPoolExecutor(max_workers=min(len(files), 4)) as ex:
-        futs = [(fn, fb, ex.submit(_one, (fn, fb))) for fn, fb in files]
-        for fn, fb, fut in futs:
+    # AI 추출과 평면연장 계산(AI 없음, 1장 0.5~4초)을 동시에 — 검토 시간이 늘지 않게
+    with ThreadPoolExecutor(max_workers=min(len(files) * 2, 8)) as ex:
+        futs = [(fn, fb, ex.submit(_one, (fn, fb)), ex.submit(_plan, fb)) for fn, fb in files]
+        for fn, fb, fut, plan_fut in futs:
             try:
                 data = fut.result()
             except Exception as e:
@@ -2649,6 +2703,7 @@ def _review_doc11_combined(files: list, project_info: dict | None,
                 return [make_result("AI 데이터 추출 오류", "WARN", fn, str(e)[:300])]
             per_file.append({"파일": fn, "data": data,
                              "라벨_직접": drawing_pdf.extract_labels(fb),
+                             "평면연장": plan_fut.result(),
                              "쪽수": _pdf_page_count(fb)})
     return _doc11_apply_rules(per_file, project_info)
 
@@ -2663,7 +2718,8 @@ def _pdf_page_count(b: bytes) -> int | None:
 
 
 def _doc11_apply_rules(per_file: list, project_info: dict | None) -> list[dict]:
-    """준공도면 판정. per_file = [{"파일", "data"(AI 추출), "라벨_직접"(list|None), "쪽수"}].
+    """준공도면 판정. per_file = [{"파일", "data"(AI 추출), "라벨_직접"(list|None),
+    "평면연장"(drawing_pdf.plan_length 결과|None), "쪽수"}].
     여러 파일이면 표제란은 첫 파일 기준(파일끼리 다르면 함께 표시), 연장·심도·라벨·개수표는 합침.
     서류 간 대조(융착 데이터·작업일보·저심도배관현황)는 apply_cross_checks 에서."""
     pi = project_info or {}
@@ -2711,8 +2767,10 @@ def _doc11_apply_rules(per_file: list, project_info: dict | None) -> list[dict]:
                                f"표제란 공사번호 {d_no} ≠ 발주서 공사번호 {o_no} — 도면 표제란 수정 필요"
                                + _AI_READ_NOTE_DWG))
 
-    # 준공연장 — 연장표 합계 ↔ 입력 준공연장 (0.1m 단위까지 같으면 OK)
-    total, parts = 0.0, []
+    # 준공연장(평면연장 기준) — 입체도 수평 구간 합 ↔ 입력 준공연장 (0.1m 단위까지 같으면 OK)
+    #   수직 구간은 빼고 비교 (정산 대상 판별이 평면연장 기준). 강관 구간도 수평이면 포함.
+    #   평면연장 = drawing_pdf.plan_length (AI 없음) — 수평+수직 이 연장표 합계와 같을 때만 믿는다.
+    tab_ai = []
     for f in per_file:
         d = f["data"]
         t = _num(d.get("연장_합계_m"))
@@ -2721,19 +2779,29 @@ def _doc11_apply_rules(per_file: list, project_info: dict | None) -> list[dict]:
             rows = [x for x in rows if x is not None]
             t = sum(rows) if rows else None
         if t is not None:
-            parts.append(t)
+            tab_ai.append(t)
     inp = _num(pi.get("extension"))
-    if not parts:
-        out.append(make_result("준공연장 확인", "NG", "-", "도면 연장표 합계를 읽지 못함" + _AI_READ_NOTE_DWG))
-    else:
-        total = round(sum(parts), 2)
+    plans = [f.get("평면연장") for f in per_file]
+    if plans and all(p and p.get("일치") for p in plans):
+        hor = round(sum(p["수평"] for p in plans), 1)
+        ver = round(sum(p["수직"] for p in plans), 1)
+        tab = round(sum(p["연장표"] for p in plans), 1)
+        basis = f"입체도 수평 {hor:g}m (수직 {ver:g}m 제외, 연장표 합계 {tab:g}m)"
         if inp is None:
-            out.append(make_result("준공연장 확인", "SKIP", f"{total:g}m", "준공연장 미입력 — 비교 생략"))
-        elif abs(total - inp) < 0.05:
-            out.append(make_result("준공연장 확인", "OK", f"{total:g}m", f"입력 준공연장 {inp:g}m와 같음"))
+            out.append(make_result("준공연장 확인", "SKIP", f"{hor:g}m", f"준공연장 미입력 — 비교 생략 ({basis})"))
+        elif abs(hor - inp) < 0.05:
+            out.append(make_result("준공연장 확인", "OK", f"{hor:g}m", f"입력 준공연장 {inp:g}m와 같음 — {basis}"))
         else:
-            out.append(make_result("준공연장 확인", "NG", f"{total:g}m",
-                                   f"도면 연장 합계 {total:g}m ≠ 입력 준공연장 {inp:g}m" + _AI_READ_NOTE_DWG))
+            out.append(make_result("준공연장 확인", "NG", f"{hor:g}m",
+                                   f"도면 평면연장 {hor:g}m ≠ 입력 준공연장 {inp:g}m — {basis}"))
+    else:
+        bad = [f["파일"] for f, p in zip(per_file, plans) if not (p and p.get("일치"))]
+        why = ("연장표를 찾지 못함" if any(p is None for p in plans)
+               else "입체도 숫자 합이 연장표 합계와 다름")
+        tab_txt = f"연장표 합계 {round(sum(tab_ai), 2):g}m" if tab_ai else "연장표 합계 읽지 못함"
+        out.append(make_result("준공연장 확인", "NG", tab_txt,
+                               f"도면에서 평면연장(수평 구간)을 계산하지 못함({why}: {', '.join(bad)}) — "
+                               f"도면 입체도의 수평 구간 합과 입력 준공연장을 직접 확인하세요"))
 
     # 심도 — 0.6m 미만이면 저심도 (저심도배관현황 첨부 여부는 서류 간 대조에서 최종 판정)
     depths = [x for f in per_file for x in (_num(v) for v in (f["data"].get("심도") or [])) if x is not None]
@@ -2814,7 +2882,7 @@ def _doc11_apply_rules(per_file: list, project_info: dict | None) -> list[dict]:
         "시공일자": head.get("시공일자"),
         "저심도": shallow_info,
         "공사번호": d_no or None,
-        "연장_합계": round(sum(parts), 2) if parts else None,
+        "연장_합계": round(sum(tab_ai), 2) if tab_ai else None,
     }
     return out
 
