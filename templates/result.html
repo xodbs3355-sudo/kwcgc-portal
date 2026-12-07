@@ -250,7 +250,7 @@ function refreshSummary() {
     vcard.classList.toggle('card-verdict-pass', pass);
     vcard.classList.toggle('card-verdict-fail', !pass);
     vcard.querySelector('.verdict-icon').innerHTML = pass ? VERDICT_ICON_PASS : VERDICT_ICON_FAIL;
-    vcard.querySelector('.verdict-text').textContent = pass ? 'PASS' : 'DROP';
+    vcard.querySelector('.verdict-text').textContent = pass ? '적합' : '부적합';
   }
 }
 
@@ -591,7 +591,7 @@ if (new URLSearchParams(location.search).get('blocked') === '1') {
               </svg>
             {% endif %}
           </span>
-          <span class="verdict-text">{% if verdict_pass %}PASS{% else %}DROP{% endif %}</span>
+          <span class="verdict-text">{% if verdict_pass %}적합{% else %}부적합{% endif %}</span>
         </div>
       </div>
       <a class="result-card card-pdf" href="{{ url_for('download_pdf') }}">

@@ -192,7 +192,7 @@ button { font-family: inherit; cursor: pointer; }
 }
 .project-modal-panel {
     position: relative;
-    width: 520px;
+    width: 560px;            /* 하단 주석 한 줄 유지 */
     max-width: 90vw;
     max-height: 80vh;
     background: #fff;
@@ -315,7 +315,11 @@ button { font-family: inherit; cursor: pointer; }
     background: #fafafb;
 }
 .project-modal-hint {
+    display: block;          /* 주석 여러 줄을 한 줄씩 */
+    padding-left: 1.1em;     /* 줄이 넘치면 ※ 뒤 글자 시작선에 맞춰 내려감 */
+    text-indent: -1.1em;
     font-size: 11px;
+    line-height: 1.6;
     color: #9a9ea9;
 }
 
@@ -1549,11 +1553,11 @@ button { font-family: inherit; cursor: pointer; }
 .card-skip          .result-label,
 .num-skip                         { color: #6b6f7a; }
 
-/* 검토 결과 카드 — 라벨·PASS/DROP 텍스트 모두 보라로 통일 */
+/* 검토 결과 카드 — 라벨은 보라, 적합/부적합 텍스트는 왼쪽 아이콘과 같은 색 */
 .card-verdict-pass  .result-label,
-.card-verdict-fail  .result-label,
-.card-verdict-pass  .verdict-text,
-.card-verdict-fail  .verdict-text { color: #5e6ad2; }
+.card-verdict-fail  .result-label { color: #5e6ad2; }
+.card-verdict-pass  .verdict-text { color: #7fb795; }   /* 적합 = 초록 아이콘(VERDICT_ICON_PASS) 색 */
+.card-verdict-fail  .verdict-text { color: #e0a85a; }   /* 부적합 = 주황 아이콘(VERDICT_ICON_FAIL) 색 */
 
 /* PASS/DROP 아이콘 + 텍스트 — 가로 한 줄 정렬 (아이콘 좌측, 텍스트 우측) */
 .verdict-row { gap: 6px; }
