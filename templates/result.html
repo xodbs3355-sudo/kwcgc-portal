@@ -271,7 +271,7 @@ document.querySelectorAll('.btn-override-toggle').forEach(btn => {
         btn.disabled = false;
       }
     } catch (e) {
-      alert('네트워크 오류: ' + e);
+      alert('네트워크 오류\n' + e);
       btn.textContent = orig;
       btn.disabled = false;
     }
@@ -428,7 +428,7 @@ function showOutblock(docs) {
     `<div class="outblock-modal" role="dialog" aria-modal="true" aria-labelledby="outblock-title">
        <div class="outblock-head"><span class="outblock-icon">!</span><h3 id="outblock-title">출력할 수 없습니다</h3></div>
        <div class="outblock-msg">아래 서류에 <b>보완 또는 확인(NG·WARN)</b> 항목이 남아 있습니다.<br>
-         서류를 보완하거나, AI 판독 오류라면 <b>'시공관리자 확인'</b>으로 처리한 뒤 다시 출력하세요.</div>
+         <span class="outblock-nowrap">서류를 보완하거나, AI 판독 오류라면 <b>'시공관리자 확인'</b>으로 처리한 뒤 다시 출력하세요.</span></div>
        <div class="outblock-list">${rows}</div>
        <div class="outblock-tip">※ '바로가기'를 누르면 해당 서류의 확인 항목이 펼쳐집니다.</div>
        <div class="outblock-foot"><button type="button" class="outblock-ok">확인</button></div>

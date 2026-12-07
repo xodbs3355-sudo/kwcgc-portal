@@ -29,10 +29,14 @@ _BARE_LABEL_RE = re.compile(r"^(E?[A-Z])(\d{1,2})$")
 
 # 형식 거절(PDF 아님·열 수 없음·DWG To PDF.pc3 출력물 아님) 시 화면 안내 — 세 경우 같은 문구.
 # 구체적 사유(만든 프로그램 등)는 서버 로그에만 남김.
+# 브라우저 알림창 폭(한글 약 35자)을 넘지 않도록 줄바꿈을 직접 넣음
 FORMAT_REJECT_MSG = ("준공도면(PDF)이 허용되지 않는 첨부형식입니다.\n"
-                     "오토캐드에서 PDF 출력 시 프린터를 'DWG To PDF.pc3'로 선택하세요.\n\n"
-                     "아울러, 도면은 여러 장 합치지 말고 장마다 출력해서 모두 첨부하세요.\n\n"
-                     "(자세한 내용은 '준공도면(PDF)' 첨부 입력란의 물음표(?)를 확인하세요.)")
+                     "오토캐드에서 PDF 출력 시 프린터를\n"
+                     "'DWG To PDF.pc3'로 선택하세요.\n\n"
+                     "아울러, 도면은 여러 장 합치지 말고\n"
+                     "장마다 출력해서 모두 첨부하세요.\n\n"
+                     "(자세한 내용은 '준공도면(PDF)' 첨부 입력란의\n"
+                     "물음표(?)를 확인하세요.)")
 
 
 def _open(data: bytes):
@@ -86,7 +90,8 @@ def check_upload(filename: str, data: bytes) -> str | None:
         portrait = []
     if portrait:
         pages = ", ".join(map(str, portrait))
-        return (f"도면이 세로 방향입니다({pages}쪽). 플롯(인쇄) 창의 '도면 방향'을 가로로 바꿔 "
+        return (f"도면이 세로 방향입니다({pages}쪽).\n"
+                "플롯(인쇄) 창의 '도면 방향'을 가로로 바꿔\n"
                 "다시 출력해 첨부하세요.")
     return None
 

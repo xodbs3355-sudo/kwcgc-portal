@@ -1897,19 +1897,24 @@ button { font-family: inherit; cursor: pointer; }
     margin-top: 6px !important;
 }
 .btn-override-toggle {
-    background: transparent;
-    border: 1px dashed #c5cdf5;
-    color: #5e6ad2;
-    padding: 4px 10px;
+    background: linear-gradient(#f4f5fd, #e6e9fa);   /* 불투명 옅은 색, 위→아래 그라데이션으로 볼록한 느낌 */
+    border: 1px solid #c5cdf5;
+    color: #4b58c5;
+    padding: 5px 12px;
     border-radius: 6px;
     font-size: 11px;
     cursor: pointer;
-    font-weight: 500;
-    transition: background 0.15s, border-style 0.15s;
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(60, 70, 160, 0.18), inset 0 1px 0 #fff;
+    transition: background 0.15s, box-shadow 0.15s;
 }
 .btn-override-toggle:hover {
-    background: #eef0fb;
-    border-style: solid;
+    background: linear-gradient(#eceefc, #dde1f8);
+    box-shadow: 0 2px 4px rgba(60, 70, 160, 0.22), inset 0 1px 0 #fff;
+}
+.btn-override-toggle:active {
+    background: #e2e6f9;
+    box-shadow: inset 0 1px 2px rgba(60, 70, 160, 0.2);
 }
 .btn-override-toggle:disabled {
     opacity: 0.5;
@@ -1918,9 +1923,12 @@ button { font-family: inherit; cursor: pointer; }
 .btn-override-cancel {
     color: #9b9fa8;
     border-color: #d8dade;
+    background: linear-gradient(#fafbfc, #eef0f3);
+    box-shadow: 0 1px 2px rgba(60, 64, 80, 0.12), inset 0 1px 0 #fff;
 }
 .btn-override-cancel:hover {
-    background: #f3f4f7;
+    background: linear-gradient(#f3f4f7, #e6e8ec);
+    box-shadow: 0 2px 4px rgba(60, 64, 80, 0.16), inset 0 1px 0 #fff;
 }
 .checklist-head {
     display: flex;
@@ -3084,7 +3092,7 @@ button { font-family: inherit; cursor: pointer; }
     padding: 16px;
 }
 .outblock-modal {
-    width: 460px; max-width: 100%; max-height: 90vh; overflow: auto;
+    width: 580px; max-width: 100%; max-height: 90vh; overflow: auto;   /* 460 → 580: 안내 둘째 줄을 한 줄로 */
     background: #fff; border-radius: 12px;
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
 }
@@ -3096,6 +3104,9 @@ button { font-family: inherit; cursor: pointer; }
     display: inline-flex; align-items: center; justify-content: center;
 }
 .outblock-msg { padding: 0 22px 12px; font-size: 13px; color: #555; line-height: 1.6; }
+/* '…처리한 뒤 다시 출력하세요.' 는 한 줄로 (좁은 화면에서는 줄바꿈 허용) */
+.outblock-nowrap { white-space: nowrap; }
+@media (max-width: 620px) { .outblock-nowrap { white-space: normal; } }
 .outblock-list { margin: 0 22px; border: 1px solid #eee; border-radius: 8px; overflow: hidden; }
 .outblock-row {
     width: 100%; display: flex; justify-content: space-between; align-items: center;
@@ -3121,12 +3132,12 @@ button { font-family: inherit; cursor: pointer; }
 .ai-read-notice {
     margin: 0 0 8px;
     padding: 9px 12px;
-    border-radius: 6px;
-    background: #fff8e1;
-    border: 1px solid #ffe082;
+    border-radius: 4px;
+    background: #f5f6f8;
+    border-left: 3px solid #8a93a6;   /* 회색 + 왼쪽 세로선: NG·WARN(주황)과 구분 */
     font-size: 12px;
     line-height: 1.55;
-    color: #5d4037;
+    color: #4a5060;
 }
 .ai-read-tag,
 .ai-read-tag-inline {

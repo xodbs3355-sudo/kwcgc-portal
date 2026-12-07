@@ -119,7 +119,7 @@ document.querySelectorAll('.admin-reset-btn').forEach((btn) => {
         setTimeout(() => { status.textContent = ''; status.className = 'admin-save-status'; }, 3000);
       }
     } catch (err) {
-      alert('복원 실패: ' + err.message);
+      alert('복원 실패\n' + err.message);
     }
   });
 });
