@@ -1,0 +1,32 @@
+{# 공사 요약 3줄 — 검토 결과 화면·QR 공유 페이지 공통
+   필요 값: project_info, adjustment_required(True/False/None), length_formula({ext, order, diff}|None), final_cost #}
+{% set adj_cls = 'is-adj' if adjustment_required == True else ('is-noadj' if adjustment_required == False else '') %}
+<div class="ls-line">
+  <span class="ls-label"><span class="ls-lt"><span>공</span><span>사</span><span>명</span></span></span>
+  <span class="ls-box ls-name">{{ project_info.get('name', '-') or '-' }}</span>
+</div>
+<div class="ls-line">
+  <span class="ls-label"><span class="ls-lt"><span>정</span><span>산</span><span>여</span><span>부</span></span><span class="ls-q" tabindex="0">?<span class="ls-tip">발주 대비 1m 이상 증감 시 정산 (평면연장 기준)</span></span></span>
+  <span class="ls-box ls-calc {{ adj_cls }}">
+    {% if length_formula %}
+      <span class="ls-term"><span class="ls-sub">준공(평면)</span>{{ '%.1f' % length_formula.ext }} m</span>
+      <span class="ls-op">−</span>
+      <span class="ls-term"><span class="ls-sub">발주</span>{{ '%.1f' % length_formula.order }} m</span>
+      <span class="ls-op">=</span>
+      <span class="ls-diff">{{ '%+.1f' % length_formula.diff }} m</span>
+      <span class="ls-op">→</span>
+      <span class="ls-pill">{% if adjustment_required == True %}정산 대상{% else %}정산 비대상{% endif %}</span>
+      <span class="ls-note">(±1m 이상)</span>
+    {% else %}
+      <span class="ls-empty">- <span class="ls-note">(발주·준공 연장 입력 필요)</span></span>
+    {% endif %}
+  </span>
+</div>
+<div class="ls-line">
+  <span class="ls-label"><span class="ls-lt"><span>총</span><span>연</span><span>장</span></span></span>
+  <span class="ls-box ls-total">{{ ('%.1f m' % (project_info.get('total_length')|float)) if project_info.get('total_length') else '-' }}</span>
+  <span class="ls-label ls-label-cost">최종 공사비<span class="ls-q" tabindex="0">?<span class="ls-tip">m당 연장 단가 + 일시점용료 + 영구신청수수료 + 산안비 인정금액</span></span></span>
+  <span class="ls-box ls-cost">
+    {% if final_cost is not none %}<span class="ls-sub">VAT 별도</span>{{ '{:,}'.format(final_cost) }}원{% else %}-{% endif %}
+  </span>
+</div>

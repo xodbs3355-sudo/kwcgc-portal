@@ -1371,7 +1371,7 @@ button { font-family: inherit; cursor: pointer; }
 }
 /* 좌측 40% — 공사 요약 카드 */
 .result-info-card {
-    flex: 0 0 40%;
+    flex: 0 0 47%;          /* 정산 계산식 한 줄이 들어가도록 40→47% (우측 결과 카드는 글자 축소) */
     border: 1px solid #e5e5e8;
     border-radius: 10px;
     padding: 12px 16px;
@@ -1493,11 +1493,11 @@ button { font-family: inherit; cursor: pointer; }
 }
 /* 5개 우측 카드 — 폭 좁아진 만큼 폰트도 살짝 축소 */
 .result-summary-right .result-label {
-    font-size: 15px;
+    font-size: 13px;
 }
 .result-summary-right .result-num {
-    font-size: 22px;
-    height: 26px;
+    font-size: 20px;
+    height: 24px;
 }
 .result-label {
     font-size: 18px;
@@ -3256,3 +3256,53 @@ button { font-family: inherit; cursor: pointer; }
     border-bottom-color: #2b2f38;
 }
 .af-dot:hover .af-bubble { opacity: 1; visibility: visible; }
+
+/* ── 공사 요약 3줄 (_length_summary.html) — 검토 결과·QR 공유 공통 ── */
+.ls-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ls-label { flex: 0 0 66px; font-size: 12px; font-weight: 600; color: #6b6f7a; white-space: nowrap; }
+.ls-label-cost { flex: 0 0 auto; margin-left: 6px; }
+/* 균등 분할: 세 제목(공사명·정산여부·총연장)의 첫 글자·끝 글자를 같은 폭 양끝에 맞춤 */
+.ls-lt { display: inline-flex; width: 50px; justify-content: space-between; }   /* 글자마다 span → 양끝 맞춤 */
+.ls-box {
+    font-size: 13px; font-weight: 600; color: #1a1a1a;
+    background: #f7f7f9; border: 1px solid #e5e5e8; border-radius: 6px;
+    padding: 4px 10px; min-height: 28px; box-sizing: border-box;
+    display: flex; align-items: center; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.ls-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ls-calc { flex: 1; min-width: 0; justify-content: space-between; gap: 6px; }
+.ls-total { flex: 0 0 110px; justify-content: center; }
+.ls-cost { flex: 1; justify-content: flex-end; font-weight: 700; }
+.ls-sub { font-size: 11px; font-weight: 500; color: #8a8f9a; margin-right: 4px; }
+.ls-term { font-weight: 700; }
+.ls-op { color: #b0b4bd; font-weight: 500; }
+.ls-note { font-size: 11px; font-weight: 500; color: #9a9ea9; }
+.ls-empty { color: #8a8f9a; font-weight: 500; }
+.ls-diff, .ls-pill { font-size: 11.5px; font-weight: 700; border-radius: 999px; padding: 2px 8px; }
+.ls-pill { border: 1px solid transparent; }
+.ls-calc.is-adj .ls-diff   { background: #fff0f0; color: #c0392b; }
+.ls-calc.is-adj .ls-pill   { background: #fff0f0; color: #c0392b; border-color: #f5c6c6; }
+.ls-calc.is-noadj .ls-diff { background: #ecf9f1; color: #2d8a4f; }
+.ls-calc.is-noadj .ls-pill { background: #ecf9f1; color: #2d8a4f; border-color: #b9e2c9; }
+.ls-q {
+    position: relative; display: inline-flex; width: 13px; height: 13px; margin-left: 3px;
+    border: 1px solid #c3c6cd; border-radius: 50%; color: #9a9ea9; font-size: 9px;
+    align-items: center; justify-content: center; vertical-align: 1px; cursor: help;
+}
+.ls-tip {
+    position: absolute; top: calc(100% + 6px); left: -8px; z-index: 50; width: max-content; max-width: 260px;
+    background: #2b2f38; color: #fff; font-size: 12px; font-weight: 400; line-height: 1.5;
+    padding: 6px 10px; border-radius: 6px; white-space: normal;
+    opacity: 0; visibility: hidden; transition: opacity 0.12s;
+}
+.ls-q:hover .ls-tip, .ls-q:focus .ls-tip { opacity: 1; visibility: visible; }
+/* QR 공유 페이지(휴대폰) — 계산식이 길면 줄바꿈 허용 */
+.share-length-summary { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.share-length-summary .ls-label { flex-basis: 88px; }   /* "최종 공사비 ?" 가 들어가는 폭 */
+/* 휴대폰 폭: 총연장 한 줄, 최종 공사비는 다음 줄로 */
+.share-length-summary .ls-line:last-child { flex-wrap: wrap; row-gap: 8px; }
+.share-length-summary .ls-label-cost { flex: 0 0 88px; margin-left: 0; }
+.share-length-summary .ls-calc { flex-wrap: wrap; white-space: normal; justify-content: flex-start; row-gap: 4px; }
+.share-length-summary .ls-name { white-space: normal; }
+.share-length-summary .ls-total { flex: 1 1 calc(100% - 96px); justify-content: flex-start; }
+.share-length-summary .ls-cost { justify-content: flex-start; }

@@ -526,37 +526,9 @@ if (new URLSearchParams(location.search).get('blocked') === '1') {
   </div>
   {% else %}
   <div class="result-summary">
-    <!-- 좌측 40% — 공사 요약 카드 -->
+    <!-- 좌측 — 공사 요약 카드 (공사명 / 정산 계산식 / 총연장·최종 공사비) -->
     <div class="result-info-card">
-      <div class="info-row-name">
-        <span class="info-label">공 사 명</span>
-        <span class="info-value-name">{{ project_info.get('name', '-') or '-' }}</span>
-      </div>
-      <div class="info-row-double">
-        <div class="info-col">
-          <div class="info-pair">
-            <span class="info-label">정산 여부</span>
-            <span class="info-value-box info-value-adjust
-                  {% if adjustment_required == True %}info-adjust-yes
-                  {% elif adjustment_required == False %}info-adjust-no
-                  {% endif %}">
-              {{ adjustment_label }}
-            </span>
-          </div>
-          <div class="info-hint info-hint-hang"><span class="hint-star">*</span><span>발주 대비 1m이상 증감 시 정산(평면연장 기준)</span></div>
-        </div>
-        <div class="info-col">
-          <div class="info-pair">
-            <span class="info-label">최종 공사비</span>
-            {% if final_cost is not none %}
-              <span class="info-value-box info-value-cost">{{ '{:,}'.format(final_cost) }}원</span>
-            {% else %}
-              <span class="info-value-box">-</span>
-            {% endif %}
-          </div>
-          <div class="info-hint info-hint-hang"><span class="hint-star">*</span><span>m당 연장 단가 + 일시점용료 + 영구신청수수료 + 산안비 인정금액</span></div>
-        </div>
-      </div>
+      {% include "_length_summary.html" %}
     </div>
 
     <!-- 우측 60% — 5개 결과 카드 -->
