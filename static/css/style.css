@@ -3184,7 +3184,7 @@ button { font-family: inherit; cursor: pointer; }
 .ok-fold > summary::-webkit-details-marker { display: none; }
 .ok-fold > summary::before { content: "▸ "; }
 .ok-fold[open] > summary::before { content: "▾ "; }
-.ok-fold > summary:hover { color: #2e7d4f; }
+.ok-fold[open] > summary { color: #2e7d4f; }   /* 펼치면 초록, 접으면 회색 (휴대폰에서 눌린 상태가 남지 않게 hover 색 없음) */
 .ok-fold[open] > .checklist-card,
 .ok-fold[open] > .share-row { margin-top: 8px; }
 /* 모든 항목이 OK 인 서류 — '모든 항목 양호' 카드 안에 펼침 버튼을 함께 둠 */
@@ -3307,7 +3307,9 @@ button { font-family: inherit; cursor: pointer; }
     padding: 6px 10px; border-radius: 6px; white-space: normal;
     opacity: 0; visibility: hidden; transition: opacity 0.12s;
 }
-.ls-q:hover .ls-tip, .ls-q:focus .ls-tip { opacity: 1; visibility: visible; }
+/* ? 설명: 누르면 열리고 다시 누르면 닫힘(.is-open, _length_summary.html 스크립트). 마우스는 올리면 보임 */
+.ls-q.is-open .ls-tip, .ls-q:focus-visible .ls-tip { opacity: 1; visibility: visible; }
+@media (hover: hover) { .ls-q:hover .ls-tip { opacity: 1; visibility: visible; } }
 /* QR 공유 페이지(휴대폰) — 계산식이 길면 줄바꿈 허용 */
 .share-length-summary { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 .share-length-summary .ls-label { flex-basis: 88px; }   /* "최종 공사비 ?" 가 들어가는 폭 */

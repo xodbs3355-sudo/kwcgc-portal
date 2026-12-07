@@ -32,3 +32,14 @@
     {% if final_cost is not none %}<span class="ls-sub">VAT 별도</span>{{ '{:,}'.format(final_cost) }}원{% else %}-{% endif %}
   </span>
 </div>
+<script>
+// ? 설명 말풍선: 누르면 열고, 같은 ? 를 다시 누르거나 다른 곳을 누르면 닫음 (페이지당 한 번만 등록)
+if (!window.__lsTipBound) {
+  window.__lsTipBound = true;
+  document.addEventListener('click', function (e) {
+    var q = e.target.closest ? e.target.closest('.ls-q') : null;
+    document.querySelectorAll('.ls-q.is-open').forEach(function (o) { if (o !== q) o.classList.remove('is-open'); });
+    if (q) { q.classList.toggle('is-open'); if (!q.classList.contains('is-open')) q.blur(); }
+  });
+}
+</script>

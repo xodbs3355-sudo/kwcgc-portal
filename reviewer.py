@@ -1679,6 +1679,26 @@ def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> d
                         c["비고"] = (f"저심도 {depth_txt} (0.6m 미만) — 저심도배관현황을 첨부하세요"
                                     " (현재 해당없음 또는 미첨부)" + _AI_READ_NOTE_DOC)
 
+        # 5) 저심도배관현황을 '해당없음'으로 둔 경우 — 사용자 체크 대신 도면 심도로 대상 여부를 표시
+        low_cards = all_results.get("저심도배관현황") or []
+        if any(c.get("항목") == "해당없음 처리" for c in low_cards):
+            all_depths = dwg.get("심도") or []
+            if shallow:
+                all_results["저심도배관현황"] = [make_result(
+                    "저심도 구간 확인", "NG", ", ".join(f"{x:g}m" for x in shallow),
+                    f"도면에 저심도 {', '.join(f'{x:g}m' for x in shallow)}(0.6m 미만) — 저심도배관현황을 첨부하세요"
+                    + _AI_READ_NOTE_DWG)]
+            elif shallow == [] and all_depths:
+                dtxt_all = ", ".join(f"{x:g}m" for x in all_depths)
+                all_results["저심도배관현황"] = [make_result(
+                    "저심도 구간 확인", "SKIP", dtxt_all,
+                    f"도면 심도 {dtxt_all}(모두 0.6m 이상) — 이 공사는 저심도 구간이 없습니다"
+                    + _AI_READ_NOTE_DWG)]
+            else:
+                for c in low_cards:
+                    if c.get("항목") == "해당없음 처리":
+                        c["비고"] = f"{c.get('비고') or ''} (도면 심도를 읽지 못해 저심도 여부 미확인)".strip()
+
     return extracted
 
 
@@ -2885,6 +2905,7 @@ def _doc11_apply_rules(per_file: list, project_info: dict | None) -> list[dict]:
         "라벨_번호": [drawing_pdf_label_no(x) for x in labels] if direct else None,
         "시공일자": head.get("시공일자"),
         "저심도": shallow_info,
+        "심도": depths,
         "공사번호": d_no or None,
         "연장_합계": round(sum(tab_ai), 2) if tab_ai else None,
     }
