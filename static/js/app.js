@@ -197,8 +197,7 @@ document.querySelectorAll('.file-input').forEach(input => {
 // 서버가 받지 않은 파일(준공도면 검사 — DWG To PDF 아님·세로 방향 등)과 사유를 알림
 function alertRejected(rejected) {
   if (!rejected || !rejected.length) return;
-  alert('첨부하지 않은 파일이 있습니다.\n\n' +
-        rejected.map(r => `■ ${r.name}\n${r.reason}`).join('\n\n'));
+  alert(rejected.map(r => `■ ${r.name}\n\n${r.reason}`).join('\n\n\n'));
 }
 
 // ── 파일 업로드 (AJAX) ───────────────────────────────────────────
