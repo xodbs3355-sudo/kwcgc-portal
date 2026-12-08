@@ -11,7 +11,9 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 import config
+import ppe_status
 import prompts_store
+import safety_rules
 import usage_store
 from documents import DOCUMENTS
 
@@ -493,24 +495,39 @@ def _review_doc06_combined(files: list, project_info: dict | None,
     if not files:
         return [make_result("서류 첨부 여부", "NG", "미첨부", "파일이 업로드되지 않음")]
 
-    # Step 1: 멀티파일 호출 — 프롬프트 + 모든 파일
-    prompt = _build_prompt("doc06", "산업안전보건관리비 내역서", project_info)
-    file_parts = []
-    for filename, file_bytes in files:
-        mime = _get_mime(filename)
-        file_parts.append({"mime_type": mime, "data": file_bytes})
+    # 보호구 지급현황(엑셀)은 AI 에 보내지 않고 프로그램이 직접 읽는다
+    excel_files = [(fn, fb) for fn, fb in files if ppe_status.is_excel(fn)]
+    files = [(fn, fb) for fn, fb in files if not ppe_status.is_excel(fn)]
+    ppe = None
+    if excel_files:
+        fn, fb = excel_files[-1]
+        try:
+            ppe = ppe_status.read(fb)
+            ppe["파일"] = fn
+        except Exception as e:
+            log.warning("보호구 지급현황 엑셀 읽기 실패(%s): %s", fn, e)
+            ppe = {"오류": str(e)[:200], "파일": fn}
 
-    try:
-        raw = _call_gemini_multifile(prompt, file_parts,
-                                     company=company, doc_id="doc06")
-        data = _parse_json_object(raw)
-    except Exception as e:
-        return [make_result(
-            "AI 데이터 추출 오류", "WARN", "-", str(e)[:300]
-        )]
+    # Step 1: 멀티파일 호출 — 프롬프트 + 모든 파일 (엑셀 제외)
+    data: dict = {}
+    if files:
+        prompt = _build_prompt("doc06", "산업안전보건관리비 내역서", project_info)
+        file_parts = []
+        for filename, file_bytes in files:
+            mime = _get_mime(filename)
+            file_parts.append({"mime_type": mime, "data": file_bytes})
+
+        try:
+            raw = _call_gemini_multifile(prompt, file_parts,
+                                         company=company, doc_id="doc06")
+            data = _parse_json_object(raw)
+        except Exception as e:
+            return [make_result(
+                "AI 데이터 추출 오류", "WARN", "-", str(e)[:300]
+            )]
 
     # Step 2: Python에서 룰 적용 (발주서 계상액·준공일·산안비 입력칸 대조 포함)
-    return _doc06_apply_rules(data, project_info)
+    return _doc06_apply_rules(data, project_info, ppe=ppe)
 
 
 # ── 첨부 시 준공정보 자동 입력용 짧은 추출 (준공계 → 준공일자, 산안비 → 사용내역서 합계) ──
@@ -1699,6 +1716,21 @@ def apply_cross_checks(all_results: dict, project_info: dict | None = None) -> d
                     if c.get("항목") == "해당없음 처리":
                         c["비고"] = f"{c.get('비고') or ''} (도면 심도를 읽지 못해 저심도 여부 미확인)".strip()
 
+    # 보호구 지급현황 작업자 ↔ 작업일보 투입인원 명단
+    SAFE_DOC = "산업안전보건관리비 내역서"
+    ppe_workers = (extracted.get(SAFE_DOC) or {}).get("지급현황_작업자")
+    s_cards = all_results.get(SAFE_DOC)
+    if s_cards and ppe_workers:
+        work_names = set((extracted.get(WORK) or {}).get("작업일보_인원") or [])
+        if not work_names:
+            s_cards.append(make_result("지급현황 작업자 대조", "SKIP", ", ".join(ppe_workers)[:200],
+                                       "작업일보 명단을 읽지 못함(미첨부 포함) — 대조 생략"))
+        else:
+            miss = [w for w in ppe_workers if "".join(w.split()) not in {"".join(n.split()) for n in work_names}]
+            s_cards.append(make_result("지급현황 작업자 대조", "NG" if miss else "OK", ", ".join(ppe_workers)[:200],
+                                       ("작업일보 명단에 없는 작업자: " + ", ".join(miss) + _AI_READ_NOTE_DOC) if miss
+                                       else f"지급받은 {len(ppe_workers)}명 모두 작업일보 명단에 있음"))
+
     return extracted
 
 
@@ -2279,7 +2311,7 @@ def _find_item(key: str, table: dict) -> str | None:
     return None
 
 
-def _doc06_apply_rules(data: dict, project_info: dict | None = None) -> list[dict]:
+def _doc06_apply_rules(data: dict, project_info: dict | None = None, ppe: dict | None = None) -> list[dict]:
     """추출된 구조화 데이터에 검증 룰 적용 → 서류별 통합 결과 카드 반환.
 
     카드: (미첨부) X / 1) 사용내역서 / 2) 항목별 사용내역 / 3) 사진대지 /
@@ -2562,7 +2594,160 @@ def _doc06_apply_rules(data: dict, project_info: dict | None = None) -> list[dic
         results.append(make_result("지급대장", "NG" if ngs else "OK", ", ".join(oks),
                                    " · ".join(ngs) if ngs else "전 품목 수량 일치"))
 
+    # ── 카드 7~: 회사 사용기준(단가·수량 한도, 목록 외·사용불가 품목) ──
+    results.extend(_usage_rule_cards(항목별))
+
+    # ── 카드: 보호구 지급현황(엑셀) ──
+    ppe_cards, ppe_workers = _ppe_status_cards(ppe, qty_rows, 지급대장, info, done_date)
+    results.extend(ppe_cards)
+    if results and ppe_workers is not None:
+        results[0].setdefault(_EXTRACT_KEY, {})["지급현황_작업자"] = ppe_workers
+
     return results
+
+
+def _usage_rule_cards(항목별) -> list[dict]:
+    """항목별 사용내역 품목 ↔ 회사 산안비 사용기준(safety_rules)."""
+    rows = [r for r in ((항목별 or {}).get("품목") or []) if (r.get("품명") or "").strip()]
+    if not rows:
+        return [make_result("사용기준 단가·수량 한도", "SKIP", "-", "항목별 사용내역 품목을 읽지 못함")]
+    out = []
+    # 단가(1개당)·공구별 수량 한도
+    over, ok, qty_sum = [], [], {}
+    for r in rows:
+        name = (r.get("품명") or "").strip()
+        lim = safety_rules.match_limit(name)
+        if not lim:
+            continue
+        label, price, qmax = lim
+        q, amt = _to_int(r.get("수량")), _to_int(r.get("금액"))
+        if q and amt:
+            unit = amt // q if amt % q == 0 else round(amt / q)
+            if unit > price:
+                over.append(f"{name} 1개 {unit:,}원 > 한도 {price:,}원")
+            else:
+                ok.append(f"{name} {unit:,}원")
+        if qmax and q:
+            qty_sum.setdefault(label, [0, qmax])[0] += q
+    for label, (q, qmax) in qty_sum.items():
+        if q > qmax:
+            over.append(f"{label} {q}개 > 공구별 한도 {qmax}개")
+    if over:
+        out.append(make_result("사용기준 단가·수량 한도", "NG", ", ".join(ok)[:200],
+                               "한도 초과: " + " / ".join(over)))
+    elif ok or qty_sum:
+        out.append(make_result("사용기준 단가·수량 한도", "OK", ", ".join(ok)[:200], "주요 품목 단가·수량 한도 이내"))
+    else:
+        out.append(make_result("사용기준 단가·수량 한도", "SKIP", "-", "한도가 정해진 주요 품목 없음"))
+    # 사용불가·근거 확인·목록 외 품목
+    ng, warn = [], []
+    for r in rows:
+        name = (r.get("품명") or "").strip()
+        why = safety_rules.not_allowed(name)
+        if why:
+            ng.append(f"{name}: {why}")
+            continue
+        why = safety_rules.need_basis(name)
+        if why:
+            warn.append(f"{name}: {why}")
+        elif not safety_rules.is_listed(name):
+            warn.append(f"{name}: 사용기준 목록 외 — 동일·유사 모델 온라인 판매가격 비교 증빙 필요")
+    if ng:
+        out.append(make_result("사용기준 품목 확인", "NG", "-", " / ".join(ng + warn)[:400]))
+    elif warn:
+        out.append(make_result("사용기준 품목 확인", "WARN", "-", " / ".join(warn)[:400]))
+    else:
+        out.append(make_result("사용기준 품목 확인", "OK", "-", "모든 품목이 사용기준 목록 안"))
+    return out
+
+
+def _ppe_status_cards(ppe, qty_rows, 지급대장, info, done_date):
+    """보호구 지급현황(엑셀) 카드들 + 이 공사에서 지급받은 작업자 목록(작업일보 대조용, 없으면 None)."""
+    PPE = "보호구 지급현황"
+    if not ppe:
+        if qty_rows:
+            return [make_result(PPE, "NG", "미첨부",
+                                "개인보호구를 구입했는데 보호구 지급현황(엑셀) 미첨부")], None
+        return [make_result(PPE, "SKIP", "-", "개인보호구 구입 없음 — 제출 불필요")], None
+    if ppe.get("오류"):
+        return [make_result(PPE, "NG", ppe.get("파일") or "-", f"엑셀을 읽지 못함: {ppe['오류']}")], None
+    out = [make_result(PPE, "OK", ppe.get("파일") or "-",
+                       f"'{ppe.get('시트')}' 시트 — 작업자 {len({k['작업자'] for k in ppe['작업자열']})}명, "
+                       f"공사 {len(ppe['행'])}건")]
+    # 1. 이 공사 행
+    pname = (info.get("name") or "").strip()
+    mine = None
+    for row in ppe["행"]:
+        st, _note = _project_name_match(pname, row["공사명"]) if pname else ("SKIP", "")
+        if st == "OK":
+            mine = row
+            break
+    if not pname:
+        out.append(make_result("지급현황 공사 행", "SKIP", "-", "입력 공사명이 없어 대조 생략"))
+        return out, None
+    if not mine:
+        names = ", ".join(r["공사명"] for r in ppe["행"] if r["공사명"])[:200] or "-"
+        out.append(make_result("지급현황 공사 행", "NG", "-", f"이 공사명의 행이 없음 (지급현황 공사: {names})"))
+        return out, None
+    out.append(make_result("지급현황 공사 행", "OK", mine["공사명"], f"{mine['업체명'] or '업체명 없음'} · {mine['row']}행"))
+    col_info = {k["col"]: k for k in ppe["작업자열"]}
+    # 2. 품목별 지급 인원 ↔ 사용내역 수량 · 지급대장 수량
+    cnt: dict[str, list] = {}
+    for col, d in mine["지급"].items():
+        k = col_info[col]
+        key = _normalize_item_for_match(k["품목"])
+        cnt.setdefault(key, [k["품목"], 0])[1] += 1
+    use_qty: dict = {}
+    for r in qty_rows:
+        key = _normalize_item_for_match(r.get("품명") or "")
+        use_qty.setdefault(key, [(r.get("품명") or "").strip(), 0])[1] += _to_int(r.get("수량")) or 0
+    ledger = {_normalize_item_for_match(x.get("품명") or ""): x for x in (지급대장 or [])}
+    ppe_items = {_normalize_item_for_match(k["품목"]): k["품목"] for k in ppe["작업자열"]}
+    ngs, oks = [], []
+    for key, label in ppe_items.items():
+        n = cnt.get(key, [label, 0])[1]
+        uk = _find_item(key, use_qty)
+        uq = use_qty[uk][1] if uk else 0
+        if n != uq:
+            ngs.append(f"{label} 지급현황 {n}명 vs 사용내역 {uq}개")
+        if ledger:
+            lk = _find_item(key, ledger)
+            lq = _to_int(ledger[lk].get("수량")) if lk else 0
+            if (lq or 0) != n:
+                ngs.append(f"{label} 지급현황 {n}명 vs 지급대장 {lq or 0}개")
+        if n or uq:
+            oks.append(f"{label} {n}")
+    extra = [use_qty[k][0] for k in use_qty if not _find_item(k, ppe_items)]
+    note = (" (지급현황 표에 없는 사용내역 보호구: " + ", ".join(extra) + ")") if extra else ""
+    out.append(make_result("지급현황 수량 대조", "NG" if ngs else "OK", ", ".join(oks) or "-",
+                           (" · ".join(ngs) if ngs else "사용내역·지급대장 수량과 일치") + note))
+    # 3. 지급일 ≤ 준공일
+    late = sorted({d for d in mine["지급"].values() if done_date and d > done_date})
+    if not done_date:
+        out.append(make_result("지급현황 지급일", "SKIP", "-", "준공일자 미입력 — 대조 생략"))
+    elif late:
+        out.append(make_result("지급현황 지급일", "NG", ", ".join(_fmt_date(d) for d in late),
+                               f"지급일이 준공일 {_fmt_date(done_date)} 이후"))
+    else:
+        out.append(make_result("지급현황 지급일", "OK", "-", f"모두 준공일 {_fmt_date(done_date)} 이전"))
+    # 4. 재지급 주기 — 같은 작업자·같은 품목을 다른 공사에서 30일 안에 먼저(또는 같은 날) 받았는지
+    dup = []
+    for col, d in mine["지급"].items():
+        k = col_info[col]
+        prev = [r for r in ppe["행"] if r is not mine and col in r["지급"]
+                and r["지급"][col] <= d and (d - r["지급"][col]).days < safety_rules.REISSUE_DAYS]
+        for r in prev:
+            dup.append(f"{k['작업자']} {k['품목']} {_fmt_date(d)} — '{r['공사명']}' {_fmt_date(r['지급'][col])} 지급 후 "
+                       f"{(d - r['지급'][col]).days}일")
+    if dup:
+        out.append(make_result(f"보호구 재지급 주기({safety_rules.REISSUE_DAYS}일)", "WARN", f"{len(dup)}건",
+                               "마지막 지급일로부터 30일 이내 재지급 — 파손·분실 등 사유 증빙 확인 필요: "
+                               + " / ".join(dup)[:350]))
+    else:
+        out.append(make_result(f"보호구 재지급 주기({safety_rules.REISSUE_DAYS}일)", "OK", "-",
+                               "30일 이내 재지급 없음"))
+    workers = sorted({col_info[c]["작업자"] for c in mine["지급"]})
+    return out, workers
 
 
 def _call_gemini_multifile(prompt: str, file_parts: list[dict],

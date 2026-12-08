@@ -19,6 +19,7 @@ from flask import (
 
 import config
 import auth
+import ppe_status
 import reviewer
 import output
 import prompts_store
@@ -475,9 +476,16 @@ def upload_file(doc_id: str):
         if not f or not f.filename:
             continue
         ext = f.filename.rsplit(".", 1)[-1].lower() if "." in f.filename else ""
-        if ext not in ("pdf", "jpg", "jpeg", "png"):
+        if ext not in ("pdf", "jpg", "jpeg", "png") and not (doc_id == "doc06" and ext in ppe_status.XLSX_EXTS):
             continue
         data = f.read()
+        if ext in ppe_status.XLSX_EXTS:
+            try:
+                ppe_status.read(data)
+            except ValueError as e:
+                app.logger.warning("보호구 지급현황 첨부 거부(%s): %s", f.filename, e)
+                rejected.append({"name": f.filename, "reason": f"보호구 지급현황 엑셀이 아님 — {e}"})
+                continue
         if doc_id == DRAWING_DOC_ID:
             reason = drawing_pdf.check_upload(f.filename, data)
             if reason:
@@ -535,6 +543,9 @@ def _autofill_from_files(doc_id: str, files: list) -> dict | None:
     auto = dict(info.get("autofill") or {})
     cur = str(info.get(field) or "").strip()
     user_owned = bool(cur) and cur != auto.get(field)
+    files = [(n, b) for n, b in files if not ppe_status.is_excel(n)]   # 지급현황 엑셀은 자동 입력 대상 아님
+    if not files:
+        return None
     if doc_id == DRAWING_DOC_ID:
         value, detail = _drawing_plan_length(files)
     elif user_owned:
@@ -1005,6 +1016,13 @@ def preview_file(doc_id: str, idx: int):
         return "", 404
     filename, file_bytes = files[idx]
     ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    if ext in ppe_status.XLSX_EXTS:   # 엑셀은 출력용 PDF 로 그려서 보여 줌
+        try:
+            file_bytes, ext = ppe_status.render_pdf(file_bytes), "pdf"
+            filename = filename.rsplit(".", 1)[0] + ".pdf"
+        except Exception as e:
+            app.logger.warning("지급현황 미리보기 생성 실패(%s): %s", filename, e)
+            return "", 404
     mime = {
         "pdf":  "application/pdf",
         "jpg":  "image/jpeg",

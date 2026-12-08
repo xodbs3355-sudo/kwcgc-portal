@@ -983,6 +983,15 @@ button { font-family: inherit; cursor: pointer; }
 .file-chip-cancel:hover { background: #e5e5e8; color: #1a1a1a; }
 
 /* 파일 개수 배지 (hint-box 안 우측 끝) */
+.xlsx-hint {                        /* 산안비 칸: 지급현황 엑셀 첨부 가능 안내 (옅은 회색) */
+    flex-shrink: 0;
+    margin-left: auto;
+    padding: 0 8px 0 10px;
+    font-size: 11px;
+    color: #a9adb8;
+    white-space: nowrap;
+}
+.xlsx-hint + .file-count-badge { margin-left: 0; }
 .file-count-badge {
     flex-shrink: 0;
     margin-left: auto;
