@@ -196,7 +196,7 @@
               </label>
               <input type="file" id="file-{{ doc.id }}" class="file-input"
                      data-doc-id="{{ doc.id }}"
-                     accept="{{ '.pdf' if doc.pdf_only else '.pdf,.jpg,.jpeg,.png' }}" multiple>
+                     accept="{{ '.pdf' if doc.pdf_only else ('.pdf,.jpg,.jpeg,.png,.xlsx,.xlsm' if doc.id == 'doc06' else '.pdf,.jpg,.jpeg,.png') }}" multiple>
             </div>
           </td>
           <td class="col-hint">
@@ -210,6 +210,7 @@
                   </span>
                 {% endfor %}
               </div>
+              {% if doc.id == 'doc06' %}<span class="xlsx-hint">산안비 보호구 지급현황 파일은 Excel형식 첨부 가능</span>{% endif %}
             </div>
           </td>
         </tr>

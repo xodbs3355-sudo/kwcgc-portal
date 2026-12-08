@@ -73,6 +73,8 @@ def build_context(all_results: dict, uploaded_files: dict, project_info: dict,
                 if len(txt) > MAX_PDF_CHARS_PER_DOC:
                     txt = txt[:MAX_PDF_CHARS_PER_DOC] + "\n... (이하 생략)"
                 file_texts.append({"filename": filename, "text": txt})
+            elif ext in ("xlsx", "xlsm"):
+                file_texts.append({"filename": filename, "text": "(보호구 지급현황 엑셀 — 검토 결과 카드 참고)"})
             else:
                 # 이미지: 텍스트 없음, 파일명만
                 file_texts.append({"filename": filename, "text": "(이미지 파일 — 텍스트 추출 불가)"})

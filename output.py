@@ -282,6 +282,13 @@ def merge_attachments_to_pdf(uploaded_files: dict, documents: list,
                     pdf_bytes = file_bytes
                 elif ext in ("jpg", "jpeg", "png"):
                     pdf_bytes = _image_to_pdf_bytes(file_bytes)
+                elif ext in ("xlsx", "xlsm"):
+                    import ppe_status   # 보호구 지급현황 — 표를 다시 그려 A4 가로 페이지로
+                    try:
+                        pdf_bytes = ppe_status.render_pdf(file_bytes)
+                    except Exception as e:
+                        log.warning("보호구 지급현황 PDF 변환 실패(%s): %s", filename, e)
+                        continue
                 else:
                     continue
 
