@@ -2787,7 +2787,7 @@ button { font-family: inherit; cursor: pointer; }
 .share-stat-check { background: #eef0fb; border-color: #c5cdf5; }
 .share-stat-check .share-stat-num { color: #5e6ad2; }
 .share-stat-check .share-stat-label { color: #4b58c5; font-weight: 700; }
-.share-stat-sub { font-size: 10px; color: #8a8e98; }
+.share-summary-note { margin: 8px 0 0; font-size: 11px; color: #8a8e98; text-align: right; }
 .share-stat-pass {
     background: #e8f5ee;
     border-color: #b8dec7;
@@ -2948,7 +2948,6 @@ button { font-family: inherit; cursor: pointer; }
 @media (max-width: 480px) {
     .share-summary { gap: 6px; }
     .share-stat { padding: 12px 4px; }
-    .share-stat-sub { display: block; word-break: keep-all; line-height: 1.3; margin-top: 2px; }
     .share-info-label { flex: 0 0 70px; }
     .share-logo { font-size: 17px; }
 }
