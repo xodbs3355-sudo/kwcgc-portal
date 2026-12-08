@@ -2944,9 +2944,11 @@ button { font-family: inherit; cursor: pointer; }
     margin: 0;
 }
 
-/* 모바일 — 4열 요약을 2열로 */
+/* 모바일 — 4열 요약은 그대로 가로 4칸, 칸이 좁으니 여백·간격만 줄임 */
 @media (max-width: 480px) {
-    .share-summary { grid-template-columns: repeat(2, 1fr); }
+    .share-summary { gap: 6px; }
+    .share-stat { padding: 12px 4px; }
+    .share-stat-sub { display: block; word-break: keep-all; line-height: 1.3; margin-top: 2px; }
     .share-info-label { flex: 0 0 70px; }
     .share-logo { font-size: 17px; }
 }
