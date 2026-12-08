@@ -10,7 +10,7 @@ import secrets
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import (
     Flask, render_template, request, redirect, url_for,
@@ -81,6 +81,9 @@ def _compute_adjustment_required(project_info: dict) -> bool | None:
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", secrets.token_hex(32))
+# 자동 로그아웃: 마지막 사용 후 6시간이 지나면 로그인 쿠키가 만료된다
+#   (요청마다 만료 시각이 다시 6시간 뒤로 밀림 — Flask SESSION_REFRESH_EACH_REQUEST 기본값 True)
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=6)
 
 
 def _length_formula(project_info: dict) -> dict | None:
@@ -390,6 +393,7 @@ def login():
         password = request.form.get("password", "").strip()
         if auth.verify_login(username, password):
             session["company"] = username
+            session.permanent = True   # 6시간 자동 로그아웃 적용
             return redirect(url_for("index"))
         flash("아이디 또는 비밀번호가 올바르지 않습니다.", "error")
     return render_template("login.html")
@@ -416,6 +420,8 @@ _BOOT_ID = secrets.token_hex(8)
 def _reset_after_server_restart():
     if "company" not in session or request.endpoint == "static":
         return
+    if not session.permanent:   # 이 기능 배포 전에 로그인한 쿠키도 6시간 만료로 전환
+        session.permanent = True
     prev = session.get("boot_id")
     if prev == _BOOT_ID:
         return
