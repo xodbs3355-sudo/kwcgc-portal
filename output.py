@@ -54,61 +54,57 @@ def _image_to_pdf_bytes(img_bytes: bytes) -> bytes:
 
 
 def _make_qr_page_pdf(share_url: str, project_name: str = "") -> bytes:
-    """QR + 안내 문구가 있는 A4 1페이지 PDF bytes 생성.
+    """QR 공유 안내 A4 1페이지 PDF bytes 생성 — 가운데 정렬(중앙 집중형).
 
-    QR: 우측 하단 30mm × 30mm (모서리 15mm 안쪽)
+    위에서부터: ─ 검토 결과 QR 공유 ─ / 공사명 / QR(55mm) / 안내 / 발행·유효일 / 주소(작게)
+    발행·유효일은 이 페이지를 만드는 시점 기준 (공유 기록과 같은 순간에 생성되므로 share_store 와 같은 날짜).
     """
+    import datetime
     import qrcode
+    from share_store import SHARE_TTL_DAYS
 
     page = Image.new("RGB", (A4_W_PX, A4_H_PX), "white")
     draw = ImageDraw.Draw(page)
+    mm = lambda v: int(v * MM_TO_PX)
+    cx = A4_W_PX // 2
 
-    title_font = _load_korean_font(48)
-    body_font = _load_korean_font(32)
+    def center(text: str, y: int, font, fill: str) -> float:
+        w = draw.textlength(text, font=font)
+        draw.text((cx - w / 2, y), text, fill=fill, font=font)
+        return w
 
-    margin = int(20 * MM_TO_PX)
-    draw.text(
-        (margin, margin),
-        "검토 결과 공유",
-        fill="#1a1a1a", font=title_font,
-    )
-    body_y = margin + 80
-    body_lines = [
-        f"공사명: {project_name}" if project_name else "",
-        "",
-        "우측 하단의 QR 코드를 스캔하면",
-        "이 준공서류의 검토 결과를 확인할 수 있습니다.",
-        "",
-        "유효기간: 발행일로부터 90일",
-    ]
-    for line in body_lines:
-        if line:
-            draw.text((margin, body_y), line, fill="#4a4d54", font=body_font)
-        body_y += 50
+    # 제목 — 양옆에 가는 회색 선
+    title_y = mm(66)
+    w = center("검토 결과 QR 공유", title_y, _load_korean_font(72), "#1a1a1a")
+    gap, line_len, line_y = mm(6), mm(22), title_y + mm(3.4)
+    draw.line((cx - w / 2 - gap - line_len, line_y, cx - w / 2 - gap, line_y), fill="#9aa0ab", width=5)
+    draw.line((cx + w / 2 + gap, line_y, cx + w / 2 + gap + line_len, line_y), fill="#9aa0ab", width=5)
 
-    # QR 생성
+    if project_name:
+        center(project_name, mm(82), _load_korean_font(56), "#1a1a1a")
+
+    # QR — 가운데 55mm
     qr = qrcode.QRCode(
         version=None,
         error_correction=qrcode.constants.ERROR_CORRECT_M,
         box_size=10,
-        border=4,
+        border=2,
     )
     qr.add_data(share_url)
     qr.make(fit=True)
+    qr_size_px = mm(55)
     qr_img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
+    qr_img = qr_img.resize((qr_size_px, qr_size_px), Image.NEAREST)   # 칸 경계가 흐려지지 않게
+    qr_y = mm(100)
+    page.paste(qr_img, (cx - qr_size_px // 2, qr_y))
 
-    # 30mm × 30mm 로 리사이즈, 우측 하단 (모서리 15mm 안쪽)
-    qr_size_px = int(30 * MM_TO_PX)
-    qr_img = qr_img.resize((qr_size_px, qr_size_px), Image.LANCZOS)
-    inset = int(15 * MM_TO_PX)
-    qr_x = A4_W_PX - qr_size_px - inset
-    qr_y = A4_H_PX - qr_size_px - inset
-    page.paste(qr_img, (qr_x, qr_y))
-
-    # QR 아래 URL 작게 표시 (선택사항 — 스캔 안 될 때 수동 입력)
-    url_font = _load_korean_font(18)
-    url_text_y = qr_y + qr_size_px + 8
-    draw.text((qr_x, url_text_y), share_url, fill="#6b6f7a", font=url_font)
+    issued = datetime.date.today()
+    expires = issued + datetime.timedelta(days=SHARE_TTL_DAYS)
+    center("QR 코드를 스캔하면 검토 결과를 볼 수 있습니다.", qr_y + qr_size_px + mm(7), _load_korean_font(34), "#5f6570")
+    center(f"발행 {issued:%Y-%m-%d} · 유효 {expires:%Y-%m-%d}까지", qr_y + qr_size_px + mm(17), _load_korean_font(30), "#8a8f9a")
+    # 주소 — 스캔이 안 될 때 직접 입력용
+    shown_url = share_url.split("://", 1)[-1]   # 'https://' 는 빼고 표시 (주소창에 입력하면 자동으로 붙음)
+    center(shown_url, qr_y + qr_size_px + mm(26), _load_korean_font(30), "#6b6f7a")
 
     buf = io.BytesIO()
     page.save(buf, format="PDF", resolution=300.0)
