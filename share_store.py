@@ -11,6 +11,7 @@
 import datetime
 import json
 import os
+import secrets
 import uuid
 
 
@@ -33,6 +34,9 @@ def _resolve_dir() -> str:
 REVIEWS_DIR = _resolve_dir()
 
 
+_SHORT_ID_CHARS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"   # 31종
+
+
 def _file_path(review_id: str) -> str:
     # uuid 형식 검증 — 영숫자만
     if not review_id or not review_id.replace("-", "").isalnum():
@@ -53,7 +57,12 @@ def save(payload: dict) -> str:
         ...
     }
     """
-    review_id = uuid.uuid4().hex
+    # 짧은 공유 번호 8자 — 손으로 입력하기 쉽게 헷갈리는 글자(0·O·1·I·L) 제외. 겹치면 다시 뽑음.
+    # (예전에 발급된 32자 번호도 load() 에서 그대로 열림)
+    for _ in range(20):
+        review_id = "".join(secrets.choice(_SHORT_ID_CHARS) for _ in range(8))
+        if not os.path.exists(_file_path(review_id)):
+            break
     record = {
         "review_id": review_id,
         "saved_at": datetime.datetime.now().isoformat(timespec="seconds"),
