@@ -2624,14 +2624,15 @@ def _usage_rule_cards(항목별) -> list[dict]:
         if q and amt:
             unit = amt // q if amt % q == 0 else round(amt / q)
             if unit > price:
-                over.append(f"{name} 1개 {unit:,}원 > 한도 {price:,}원")
+                over.append(f"{name} {safety_rules.UNIT_WORD.get(label, '1개')} {unit:,}원 > 한도 {price:,}원"
+                            + safety_rules.ref(safety_rules.LIMIT_REF.get(label, label)))
             else:
                 ok.append(f"{name} {unit:,}원")
         if qmax and q:
             qty_sum.setdefault(label, [0, qmax])[0] += q
     for label, (q, qmax) in qty_sum.items():
         if q > qmax:
-            over.append(f"{label} {q}개 > 공구별 한도 {qmax}개")
+            over.append(f"{label} {q}개 > 공구별 한도 {qmax}개" + safety_rules.ref(safety_rules.LIMIT_REF.get(label, label)))
     if over:
         out.append(make_result("사용기준 단가·수량 한도", "NG", ", ".join(ok)[:200],
                                "한도 초과: " + " / ".join(over)))
@@ -2651,7 +2652,8 @@ def _usage_rule_cards(항목별) -> list[dict]:
         if why:
             warn.append(f"{name}: {why}")
         elif not safety_rules.is_listed(name):
-            warn.append(f"{name}: 사용기준 목록 외 — 동일·유사 모델 온라인 판매가격 비교 증빙 필요")
+            warn.append(f"{name}: 사용기준 목록 외 — 동일·유사 모델 온라인 판매가격 비교 증빙 필요"
+                        + safety_rules.ref(safety_rules.GENERAL_REF))
     if ng:
         out.append(make_result("사용기준 품목 확인", "NG", "-", " / ".join(ng + warn)[:400]))
     elif warn:
