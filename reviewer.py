@@ -2524,6 +2524,9 @@ def _doc06_apply_rules(data: dict, project_info: dict | None = None, ppe: dict |
     else:
         results.append(make_result("사진대지", "SKIP", "", "사진대지 미첨부"))
 
+    # ── 카드 3-2: 사진 수량 대조 — 사진 속 물품 개수 ↔ 거래명세서(없으면 항목별) 수량, OK·WARN 만 ──
+    results.append(_photo_count_card(사진대지, 거래명세서들, 항목별))
+
     # ── 카드 4: 세금계산서 — 준공일 이후 구매 NG (품목·금액 대조는 카드 2) ──
     if 세금계산서들:
         ngs = []
@@ -2604,6 +2607,85 @@ def _doc06_apply_rules(data: dict, project_info: dict | None = None, ppe: dict |
         results[0].setdefault(_EXTRACT_KEY, {})["지급현황_작업자"] = ppe_workers
 
     return results
+
+
+_STACK_MSG = "수량을 셀 수 있도록 겹쳐 쌓지 말고 한 개씩 나란히 놓고 촬영하세요."
+_FOLD_OK = " (접힌 상태는 괜찮습니다)"
+
+
+def _photo_count_card(사진대지, 거래명세서들, 항목별) -> dict:
+    """사진대지 사진 속 물품 개수(AI 판독) ↔ 거래명세서 수량 (거래명세서 수량이 없으면 항목별 사용내역 수량).
+    AI 개수 판독은 오차가 있어(포갠 안전모 6회 중 1회 정답) NG 없이 OK·WARN 만 쓴다.
+    AI 가 적는 '확신도'는 자기 평가라 판정에 쓰지 않는다."""
+    name = "사진 수량 대조"
+    rows = [r for r in ((사진대지 or {}).get("사진별_물품") or []) if isinstance(r, dict)]
+    if not 사진대지:
+        return make_result(name, "SKIP", "", "사진대지 미첨부")
+    if not rows:
+        return make_result(name, "SKIP", "", "사진 속 물품을 읽지 못함")
+
+    # 사진 쪽: 종류별 합계 (안전화는 상자·켤레 짝 확인)
+    warns: list[str] = []
+    photo: dict = {}          # 정규화 종류 → [표시명, 개수 합 | None]
+    for r in rows:
+        kind = (r.get("종류") or r.get("품목_표기") or "").strip()
+        key = _normalize_item_for_match(kind)
+        if not key:
+            continue
+        cnt = _to_int(r.get("개수"))
+        if r.get("겹쳐쌓음"):
+            warns.append(f"{kind} 겹쳐 쌓음 — " + _STACK_MSG + (_FOLD_OK if "조끼" in kind else ""))
+            cnt = None
+        elif "안전화" in kind:
+            box = _to_int(r.get("상자수"))
+            if box and not cnt:
+                warns.append(f"안전화 상자 {box}개만 보임 — 상자만으로는 내용물을 확인할 수 없습니다. 신발을 함께 놓고 촬영하세요.")
+                cnt = None
+            elif box and cnt and box != cnt:
+                warns.append(f"안전화 상자 {box}개·신발 {cnt}켤레로 세트가 맞지 않습니다. 상자마다 해당 신발을 함께 놓고 촬영하세요.")
+                cnt = None
+        ent = photo.setdefault(key, [kind, 0])
+        ent[1] = None if (cnt is None or ent[1] is None) else ent[1] + cnt
+
+    # 비교 기준: 거래명세서 수량 → 없으면 항목별 사용내역 수량 (인건비 제외)
+    def _ref(rs, nk, src):
+        out: dict = {}
+        for x in rs or []:
+            q = _to_int(x.get("수량"))
+            nm = (x.get(nk) or "").strip()
+            lim = safety_rules.match_limit(nm)
+            if not q or not nm or (lim and lim[0] == "인건비"):
+                continue
+            e = out.setdefault(_normalize_item_for_match(nm), [nm, 0, src])
+            e[1] += q
+        return out
+    ref = _ref(거래명세서들, "품목", "거래명세서") or _ref((항목별 or {}).get("품목"), "품명", "항목별 사용내역")
+    if not ref:
+        warns.append("대조할 수량 없음 (거래명세서·항목별 사용내역에 수량 미기재)")
+
+    oks = []
+    used = set()
+    for pk, (kind, cnt) in photo.items():
+        rk = _find_item(pk, ref) if ref else None
+        if not rk:
+            if ref:
+                warns.append(f"사진에 {kind}{f' {cnt}개' if cnt else ''} 보임 — {next(iter(ref.values()))[2]}에 없는 품목")
+            continue
+        used.add(rk)
+        rname, rq, src = ref[rk]
+        if cnt is None:
+            continue    # 겹쳐 쌓음·세트 불일치는 위에서 안내
+        if cnt != rq:
+            warns.append(f"{rname} 사진 {cnt}개 vs {src} {rq}개")
+        else:
+            oks.append(f"{rname} {cnt}/{rq}")
+    for rk, (rname, rq, src) in ref.items():
+        if rk not in used:
+            warns.append(f"{rname} {src} {rq}개 — 사진에서 확인 안 됨")
+
+    ext = ", ".join(f"{k} {'?' if c is None else c}" for k, c in photo.values())
+    return make_result(name, "WARN" if warns else "OK", ext,
+                       " · ".join(warns) if warns else "사진 속 물품 개수 일치 (" + ", ".join(oks) + ")")
 
 
 def _usage_rule_cards(항목별) -> list[dict]:
